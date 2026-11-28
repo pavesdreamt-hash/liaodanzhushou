@@ -193,6 +193,20 @@ test('人工映射网站快照保留上架、下架、有货和无货商品，�
   }finally{await rm(directory,{recursive:true,force:true});}
 });
 
+test('自动化结果同步完整目录、活动目录和归档目录，旧下架状态不再覆盖新回读',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'shopplus-automation-catalogs-'));try{
+    const catalog=new ShopPlusProductCatalog({directory,now:()=>new Date('2026-11-28T12:00:00.000Z')}),listed=product({id:'listed',title:'Listed',stock:10,publishStatus:1}),unlisted=product({id:'unlisted',title:'Unlisted',stock:10,publishStatus:0});
+    await catalog.collectPublishedInStock({listPage:async()=>({products:[listed,unlisted],totalCount:2})});await catalog.syncMappingCatalog({listPage:async()=>({products:[listed,unlisted],totalCount:2})});
+    const before=await catalog.getView({includeImages:false});assert.equal(before.products.some(row=>row.remoteProductId==='listed'),true);assert.equal(before.archivedProducts.some(row=>row.remoteProductId==='unlisted'),false);
+    catalog.state.products.push({...catalog.state.products[0],remoteProductId:'legacy-not-in-mapping',sourceName:'Legacy',localName:'Legacy'});await catalog.persist();
+    const result=await catalog.applyAutomationRun({completedAt:'2026-11-28T12:02:00.000Z',results:[{remoteProductId:'listed',publishStatus:0,stockKnown:true,stockQuantity:10,variants:[{id:'listed-v',stockQuantity:10}]},{remoteProductId:'unlisted',publishStatus:1,stockKnown:true,stockQuantity:10,variants:[{id:'unlisted-v',stockQuantity:10}]}],failures:[]});
+    assert.equal(result.mappingCatalog.find(row=>row.remoteProductId==='listed').publishStatus,0);assert.equal(result.mappingCatalog.find(row=>row.remoteProductId==='unlisted').publishStatus,1);
+    assert.equal(result.products.some(row=>row.remoteProductId==='unlisted'&&row.publishStatus===1),true);assert.equal(result.products.some(row=>row.remoteProductId==='listed'),false);
+    assert.equal(result.products.some(row=>row.remoteProductId==='legacy-not-in-mapping'),true,'本次完整目录意外漏读时不得删除既有本机商品');
+    assert.equal(result.archivedProducts.some(row=>row.remoteProductId==='listed'&&row.publishStatus===0),true);assert.equal(result.archivedProducts.some(row=>row.remoteProductId==='unlisted'),false);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
+
 test('ShopPlus 格式化介绍保留原始资料，并以可阅读的段落和列表显示',async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),'shopplus-product-description-'));
   const source='<h2>KY40 产品介绍</h2><p>轻便&nbsp;<strong>耐用</strong></p><ul><li>适合日常使用</li><li>库存以网站为准</li></ul><script>不得显示</script>';

@@ -66,6 +66,22 @@ export class InventoryBatchEdit{
     if(!run)return null;
     return {requestId,status:run.status,total:run.total||run.results.length,completed:run.results.filter(r=>!['running','queued'].includes(r.status)).length,elapsedMs:Math.max(0,Date.parse(run.finishedAt||this.now().toISOString())-Date.parse(run.at)),active:run.results.filter(r=>r.status==='running').map(r=>({id:r.id,name:r.name,stage:r.stage,startedAt:r.startedAt}))};
   }
+  async recordAutomationRun(run){
+    const view=await this.view(),byId=new Map(view.rows.map(row=>[String(row.id),row])),at=run?.completedAt||this.now().toISOString();
+    const missing=(run?.results||[]).filter(result=>result.ok&&result.matchStatus==='matched'&&result.targetPublishStatus===1&&!byId.has(String(result.remoteProductId)));
+    if(missing.length)throw Error(`自动上架已完成，但 ${missing.length} 款商品的本机对应或回读记录未保存：${missing.slice(0,3).map(row=>row.name).join('、')}`);
+    await this.mutateState(state=>{
+      for(const result of run?.results||[]){
+        const row=byId.get(String(result.remoteProductId));if(!row)continue;
+        if(result.ok&&result.matchStatus==='matched'&&!row.blocked){
+          state.reads[row.id]={status:'read',at,context:row.sourceFingerprint,website:row.websiteFingerprint,prices:stableHash(row.variants.map(v=>[v.id,toPriceFils(v.salePrice)])),origin:'one-click-automation'};
+        }else if(!result.ok){
+          state.reads[row.id]={status:'failed',at,reason:`${result.step||'自动处理失败'}：${result.message||'网站未确认结果'}`,origin:'one-click-automation'};
+        }
+      }
+    });
+    return this.view();
+  }
   async snapshot(records=null){
     const document=await this.store.read(),snapshot=document.latestCollection,pending=await readJSON(path.join(this.store.paths.state,'pending-sync.json'),null);
     const mappings=pending?.source?.capturedAt===snapshot?.capturedAt?effectivePendingMappings(pending,document):document.mappingRows||parseMappingRows(document.mapping);
@@ -110,7 +126,7 @@ export class InventoryBatchEdit{
       const sourceStock=['有货','无货'].includes(source.stock)?source.stock:null;
       const read=state.reads[p.remoteProductId],cachedFingerprint=stableHash({publishStatus:p.publishStatus,variants});
       const successfulRead=read?.status==='read'&&read.context===ctx.fingerprint&&read.website===cachedFingerprint;
-      rows.push({id:p.remoteProductId,businessId:p.productNumber,name:source.sourceName,websiteName:p.name||p.sourceName,sourceRow:sourceRows(source)[0]||null,sourceStock,before:old,source:{cost:source.cost,suggestedPrice:source.suggestedPrice,stock:source.stock},publishStatus:p.publishStatus,stockKnown:p.stockKnown,stockQuantity:p.stockQuantity,websitePriceAed:p.websitePriceAed,variants,validVariants,priceReady:validVariants&&variants.every(v=>toPriceFils(v.salePrice)!==null),guard,sourceFingerprint:ctx.fingerprint,websiteFingerprint:cachedFingerprint,readAt:successfulRead?read.at:null,readError:read?.status==='failed'?read.reason:null,blocked:ctx.blocked,listingTarget:sourceStock==='有货'?1:sourceStock==='无货'?0:null,taskIds:related.filter(t=>!t.resolved).map(t=>t.id),priceChanged:related.some(t=>!t.resolved&&t.kind==='price')});
+      rows.push({id:p.remoteProductId,businessId:p.productNumber,name:source.sourceName,websiteName:p.name||p.sourceName,sourceRow:sourceRows(source)[0]||null,sourceStock,before:old,source:{cost:source.cost,suggestedPrice:source.suggestedPrice,stock:source.stock},publishStatus:p.publishStatus,stockKnown:p.stockKnown,stockQuantity:p.stockQuantity,websitePriceAed:p.websitePriceAed,variants,validVariants,inventoryCalibrationPending:p.stockKnown!==true||!validVariants||variants.some(v=>v.stockQuantity!==10),priceReady:validVariants&&variants.every(v=>toPriceFils(v.salePrice)!==null),guard,sourceFingerprint:ctx.fingerprint,websiteFingerprint:cachedFingerprint,readAt:successfulRead?read.at:null,readError:read?.status==='failed'?read.reason:null,blocked:ctx.blocked,listingTarget:sourceStock==='有货'?1:sourceStock==='无货'?0:null,taskIds:related.filter(t=>!t.resolved).map(t=>t.id),priceChanged:related.some(t=>!t.resolved&&t.kind==='price')});
       const row=rows.at(-1),decision=state.priceDecisions?.[row.id];
       row.catalogReadAt=[p.refresh?.at,p.capturedAt].filter(at=>Number.isFinite(Date.parse(at))).sort().at(-1)||null;
       row.catalogRevision=p.updatedAt||p.capturedAt||null;

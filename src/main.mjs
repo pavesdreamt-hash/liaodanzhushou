@@ -518,7 +518,7 @@ async function bootstrap(){
       if(login?.state!=='ready')return {outcome:'login_required',login,reason:'等待来源资料登录超过 5 分钟，请重新点击一键同步'};
     }
     emitProgress({stage:'一键同步',message:'来源资料登录已确认，正在同步来源资料…',phase:'source-sync'});
-    return runDailyInventorySync({orchestrator,catalog:shopPlusProductCatalog,connection:shopPlusConnection,progress:emitProgress,refreshInventory:refreshOrderInventory,closeSource:closeKdocsWorkspace});
+    return runDailyInventorySync({orchestrator,catalog:shopPlusProductCatalog,connection:shopPlusConnection,progress:emitProgress,refreshInventory:refreshOrderInventory,closeSource:closeKdocsWorkspace,recordAutomation:run=>inventoryBatch.recordAutomationRun(run)});
   }));
   handler('orders:update-shopplus-product',async payload=>({catalog:await shopPlusProductCatalog.update(payload),status:await shopPlusConnection.status()}));
   const detailProduct=detail=>detail?.productVO||detail?.product||detail;

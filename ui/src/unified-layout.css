@@ -106,6 +106,7 @@ html,body{margin:0;padding:0;height:100%;min-height:0;overflow:hidden;background
 .product-sync-dialog .product-step-status[data-state=complete]{color:#00865d!important}
 .product-sync-dialog .product-step-status[data-state=failed]{color:#b42318!important}
 .product-sync-dialog .product-step-status[data-state=running]{color:#6630b1!important}
+.product-sync-dialog .product-sync-failures{width:100%;margin:0 0 12px;color:#8a2c25;font-size:12px;line-height:1.55}.product-sync-dialog .product-sync-failures summary{cursor:pointer;font-weight:650}.product-sync-dialog .product-sync-failures ul{max-height:150px;margin:8px 0 0;padding-left:18px;overflow:auto}.product-sync-dialog .product-sync-failures li+li{margin-top:5px}
 .product-sync-dialog button.needs-confirmation{background:#f5f3f8;color:#81768d;border-color:#ded8e7;cursor:pointer}
 .sync-step-confirm{width:min(600px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto}
 .sync-unfinished-list{max-height:35vh;overflow:auto;padding-left:22px;line-height:1.7}

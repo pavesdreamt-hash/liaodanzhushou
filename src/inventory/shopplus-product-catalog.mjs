@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {mkdir,readFile,rename,unlink,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {sourceRows} from '../sync/source-changes.mjs';
+import {createSourceProductMatcher} from './source-website-match.mjs';
 
 // This is deliberately an independent local catalog. It must not reuse the
 // KDocs inventory snapshot or product_profiles before a person has checked a
@@ -21,7 +22,7 @@ const SHOPPLUS_PRODUCT_MEDIA_CACHE_MAX_BYTES=1000*1024*1024;
 
 const SHOPPLUS_PRODUCT_LOCAL_RECORD_LIMIT=5000;
 const SHOPPLUS_PRODUCT_ARCHIVE_LIMIT=5000;
-const initial=()=>({version:3,products:[],archivedProducts:[],mappingCatalog:[],mappingCatalogRun:null,lastRun:null,refreshRun:null,mediaRun:null,sourcePricingRun:null,listingHistory:[],listingReviewCheckedAt:null,lastSuccessfulReadAt:null,batch:{status:'ready',captured:0}});
+const initial=()=>({version:3,products:[],archivedProducts:[],mappingCatalog:[],mappingCatalogRun:null,automationRun:null,lastRun:null,refreshRun:null,mediaRun:null,sourcePricingRun:null,listingHistory:[],listingReviewCheckedAt:null,lastSuccessfulReadAt:null,batch:{status:'ready',captured:0}});
 const text=(value,max=1000)=>typeof value==='string'?value.trim().slice(0,max):value===null||value===undefined?'':String(value).trim().slice(0,max);
 const number=value=>{const parsed=typeof value==='number'?value:Number(String(value??'').trim());return Number.isFinite(parsed)?parsed:null;};
 const aedAmount=value=>{
@@ -31,7 +32,6 @@ const aedAmount=value=>{
   return Number.isFinite(parsed)&&parsed>=0&&parsed<=10_000_000?Math.round(parsed*100)/100:null;
 };
 const normalizedIdentifier=value=>text(value,160).normalize('NFKC').toLocaleUpperCase('en-US').replace(/[\s_-]+/gu,'');
-const normalizedName=value=>text(value,240).normalize('NFKC').replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
 const decodeEntities=value=>String(value).replace(/&(#x[0-9a-f]+|#\d+|nbsp|amp|lt|gt|quot|apos);/giu,(match,token)=>{
   const key=String(token).toLowerCase(),named={nbsp:' ',amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"};
   if(Object.hasOwn(named,key))return named[key];
@@ -148,31 +148,6 @@ function imageRecords(product){
 
 function primaryImage(product){return imageRecords(product)[0]||null;}
 
-function uniqueIndex(rows,key){
-  const index=new Map();
-  for(const row of rows){
-    const value=key(row);
-    if(!value)continue;
-    const values=index.get(value)||[];
-    values.push(row);index.set(value,values);
-  }
-  return index;
-}
-
-function uniqueValue(index,key){
-  const candidates=index.get(key)||[];
-  return candidates.length===1?candidates[0]:null;
-}
-
-function matchSourceProduct(product,sourceById,sourceByName){
-  for(const candidate of [product?.productNumber,product?.sourceSpu,product?.remoteProductId]){
-    const found=uniqueValue(sourceById,normalizedIdentifier(candidate));
-    if(found)return {row:found,method:'商品编号精确匹配'};
-  }
-  const found=uniqueValue(sourceByName,normalizedName(product?.sourceName));
-  return found?{row:found,method:'商品名称唯一精确匹配'}:null;
-}
-
 function retainedProduct(next,previous,now){
   return {
     remoteProductId:next.remoteProductId,
@@ -275,7 +250,7 @@ export class ShopPlusProductCatalog {
     const lastRun=this.state.lastRun?copied(this.state.lastRun):null;
     const mappingCatalog=(this.state.mappingCatalog||[]).map(product=>({...copied(product),name:product.localName||product.sourceName,image:null,images:[]}));
     const dailyPending=[...products,...archivedProducts].map(product=>{const action=pendingInventoryAction(product);return action?{...product,...action}:null;}).filter(Boolean);
-    return {products,archivedProducts,dailyPending,mappingCatalog,mappingCatalogRun:this.state.mappingCatalogRun?copied(this.state.mappingCatalogRun):null,listingHistory:copied(this.state.listingHistory||[]),lastRun,refreshRun:this.state.refreshRun?copied(this.state.refreshRun):null,mediaRun:this.state.mediaRun?copied(this.state.mediaRun):null,sourcePricingRun:this.state.sourcePricingRun?copied(this.state.sourcePricingRun):null,reconciliation:this.state.reconciliation?copied(this.state.reconciliation):null,lastSuccessfulReadAt:this.state.lastSuccessfulReadAt||null,batch:copied(this.state.batch||initial().batch),limit:null,legacyLimit:SHOPPLUS_PRODUCT_COLLECTION_LIMIT,archivedCount:(this.state.archivedProducts||[]).length,defaultTarget:SHOPPLUS_PRODUCT_COLLECTION_DEFAULT,imageMaxBytes:SHOPPLUS_PRODUCT_IMAGE_MAX_BYTES,canCollect:true};
+    return {products,archivedProducts,dailyPending,mappingCatalog,mappingCatalogRun:this.state.mappingCatalogRun?copied(this.state.mappingCatalogRun):null,automationRun:this.state.automationRun?copied(this.state.automationRun):null,listingHistory:copied(this.state.listingHistory||[]),lastRun,refreshRun:this.state.refreshRun?copied(this.state.refreshRun):null,mediaRun:this.state.mediaRun?copied(this.state.mediaRun):null,sourcePricingRun:this.state.sourcePricingRun?copied(this.state.sourcePricingRun):null,reconciliation:this.state.reconciliation?copied(this.state.reconciliation):null,lastSuccessfulReadAt:this.state.lastSuccessfulReadAt||null,batch:copied(this.state.batch||initial().batch),limit:null,legacyLimit:SHOPPLUS_PRODUCT_COLLECTION_LIMIT,archivedCount:(this.state.archivedProducts||[]).length,defaultTarget:SHOPPLUS_PRODUCT_COLLECTION_DEFAULT,imageMaxBytes:SHOPPLUS_PRODUCT_IMAGE_MAX_BYTES,canCollect:true};
   }
   async getView(options={}){return this.serial(()=>this.view(options));}
   async getMappingView({includeReconciliation=false}={}){return this.serial(async()=>{
@@ -422,6 +397,25 @@ export class ShopPlusProductCatalog {
       await this.persist();return metadataOnly?this.mappingSnapshot():this.view();
     });
   }
+  async applyAutomationRun(run){
+    return this.serial(async()=>{
+      await this.load();
+      const byId=new Map((run?.results||[]).map(row=>[text(row?.remoteProductId,160),row]));
+      const patch=product=>{
+        const result=byId.get(product.remoteProductId);if(!result)return product;
+        return {...product,publishStatus:result.publishStatus,stockKnown:result.stockKnown,stockQuantity:result.stockQuantity,variants:copied(result.variants||product.variants||[]),updatedAt:run.completedAt||this.now().toISOString()};
+      };
+      this.state.mappingCatalog=(this.state.mappingCatalog||[]).map(patch);
+      const previous=new Map([...(this.state.archivedProducts||[]),...(this.state.products||[])].map(product=>[product.remoteProductId,product])),mappedById=new Map(this.state.mappingCatalog.map(product=>[product.remoteProductId,product])),active=[],archived=[],at=run.completedAt||this.now().toISOString();
+      for(const remoteProductId of new Set([...previous.keys(),...mappedById.keys()])){
+        const mapped=mappedById.get(remoteProductId),prior=previous.get(remoteProductId),media=prior?{image:prior.image||null,images:copied(prior.images||[])}:{image:null,images:[]},product={...prior,...mapped,...media};
+        if(product.publishStatus===1&&product.stockKnown===true&&Number(product.stockQuantity)>0){const {archivedAt,archivedReason,...current}=product;active.push(current);}
+        else archived.push({...product,archivedAt:product.archivedAt||at,archivedReason:product.publishStatus===0?'网站当前已下架，已移出当前目录':product.stockKnown===true?'网站库存为零，已移出当前目录':'网站库存未确认，已移出当前目录'});
+      }
+      this.state.products=active;this.state.archivedProducts=archived;
+      this.state.automationRun=copied(run);await this.persist();return this.view();
+    });
+  }
   async refresh({listPage}={}){
     return this.serial(async()=>{
       await this.load();
@@ -502,20 +496,19 @@ export class ShopPlusProductCatalog {
       if(!stored.length)throw catalogError('请先采集有库存 ShopPlus 商品','SHOPPLUS_PRODUCT_SOURCE_PRICING_EMPTY');
       const source=Array.isArray(sourceProducts)?sourceProducts.filter(row=>row&&typeof row==='object'&&row.removed!==true):[];
       if(!source.length)throw catalogError('本机尚无可用来源库存资料；请先完成来源库存同步','SHOPPLUS_PRODUCT_SOURCE_PRICING_SOURCE_EMPTY');
-      const sourceById=uniqueIndex(source,row=>normalizedIdentifier(row.businessId));
-      const sourceByName=uniqueIndex(source,row=>normalizedName(row.sourceName));
+      const matchSource=createSourceProductMatcher({confirmedSources:source,currentSources:source,websiteProducts:stored});
       const at=this.now().toISOString();let matched=0,updated=0,unmatched=0,blank=0;
       const integrated=stored.map(product=>{
-        const found=matchSourceProduct(product,sourceById,sourceByName);
-        if(!found){
+        const found=matchSource(product);
+        if(found.status!=='matched'){
           unmatched++;
-          return {...product,sourcePricing:{status:'unmatched',at,reason:'来源库存表未找到唯一精确匹配项'}};
+          return {...product,sourcePricing:{status:'unmatched',at,reason:found.reason||'来源库存表未找到唯一精确匹配项'}};
         }
         matched++;
-        const costPriceAed=aedAmount(found.row.cost),suggestedPriceAed=aedAmount(found.row.suggestedPrice);
+        const costPriceAed=aedAmount(found.source.cost),suggestedPriceAed=aedAmount(found.source.suggestedPrice);
         if(costPriceAed===null&&suggestedPriceAed===null)blank++;else updated++;
-        const sourceStock=text(found.row.stock,40);
-        return {...product,costPriceAed,suggestedPriceAed,sourcePricing:{...product.sourcePricing,sourceRow:found.row.sourceRow||product.sourcePricing?.sourceRow||null,sourceRows:found.row.sourceRows||product.sourcePricing?.sourceRows||[],status:costPriceAed===null&&suggestedPriceAed===null?'matched_empty':'matched',at,method:found.method,sourceBusinessId:text(found.row.businessId,160)||null,sourceName:text(found.row.sourceName,240)||null,sourceStock:['有货','无货'].includes(sourceStock)?sourceStock:null,costPriceAed,suggestedPriceAed}};
+        const sourceStock=text(found.source.stock,40);
+        return {...product,costPriceAed,suggestedPriceAed,sourcePricing:{...product.sourcePricing,sourceRow:found.source.sourceRow||product.sourcePricing?.sourceRow||null,sourceRows:found.source.sourceRows||product.sourcePricing?.sourceRows||[],status:costPriceAed===null&&suggestedPriceAed===null?'matched_empty':'matched',at,method:found.method,sourceBusinessId:text(found.source.businessId,160)||null,sourceName:text(found.source.sourceName,240)||null,sourceStock:['有货','无货'].includes(sourceStock)?sourceStock:null,costPriceAed,suggestedPriceAed}};
       });
       this.state.products=integrated.filter(normalInventoryProduct);
       this.state.archivedProducts=integrated.filter(product=>!normalInventoryProduct(product));

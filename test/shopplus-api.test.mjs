@@ -44,13 +44,14 @@ test('ShopPlus 商品读取权限与订单读取权限分开记录，产品列�
   }finally{await rm(directory,{recursive:true,force:true});}
 });
 
-test('ShopPlus 网站上下架和单变体库存只提交受限字段并要求读回确认',async()=>{
+test('ShopPlus 网站上下架和单个或多个变体库存只提交受限字段并要求读回确认',async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),'shopplus-write-api-'));const requests=[];
   try{
     const connection=new ShopPlusConnection({userDataPath:directory,safeStorage:fakeStorage,promptCredential:async label=>label==='ShopPlus App Key'?'fictional-app-key':'fictional-secret',now:()=>new Date('2026-09-26T08:00:00Z'),fetchImpl:async(_url,options)=>{const request=JSON.parse(options.body);requests.push({name:request.name,data:JSON.parse(decodeURIComponent(request.data))});if(request.name==='products.updateSpuSelective')return {ok:true,json:async()=>({code:'0',data:{result:true}})};if(request.name==='products.skus.addOrUpdate')return {ok:true,json:async()=>({code:'0',data:{result:true}})};return {ok:true,json:async()=>({code:'0',data:{id:101,publishStatus:0,productVariantDTOs:[{id:202,productVariantInventoryDTO:{availableStockQuantity:3}}]}})};}});
-    await connection.configure();const unpublished=await connection.updateProductPublishStatus({productId:101,publishStatus:0});assert.equal(unpublished.publishStatus,0);const stocked=await connection.updateVariantInventory({productId:101,variantId:202,stockQuantity:3});assert.equal(stocked.productVariantDTOs[0].productVariantInventoryDTO.availableStockQuantity,3);
-    assert.deepEqual(requests.map(request=>[request.name,request.data]),[['products.updateSpuSelective',{id:101,publishStatus:0}],['products.detail',{id:101}],['products.skus.addOrUpdate',{productId:101,updateProductVariants:[{id:202,availableStockQuantity:3}]}],['products.detail',{id:101}]]);
+    await connection.configure();const unpublished=await connection.updateProductPublishStatus({productId:101,publishStatus:0});assert.equal(unpublished.publishStatus,0);const stocked=await connection.updateVariantInventory({productId:101,variantId:202,stockQuantity:3});assert.equal(stocked.productVariantDTOs[0].productVariantInventoryDTO.availableStockQuantity,3);await connection.updateVariantInventories({productId:101,variants:[{id:202,stockQuantity:10},{id:203,stockQuantity:10}]});
+    assert.deepEqual(requests.map(request=>[request.name,request.data]),[['products.updateSpuSelective',{id:101,publishStatus:0}],['products.detail',{id:101}],['products.skus.addOrUpdate',{productId:101,updateProductVariants:[{id:202,availableStockQuantity:3}]}],['products.detail',{id:101}],['products.skus.addOrUpdate',{productId:101,updateProductVariants:[{id:202,availableStockQuantity:10},{id:203,availableStockQuantity:10}]}],['products.detail',{id:101}]]);
     await assert.rejects(()=>connection.updateVariantInventory({productId:101,variantId:202,stockQuantity:'1.5'}),/库存数量/);
+    await assert.rejects(()=>connection.updateVariantInventories({productId:101,variants:[{id:202,stockQuantity:10},{id:202,stockQuantity:10}]}),/规格重复/);
   }finally{await rm(directory,{recursive:true,force:true});}
 });
 

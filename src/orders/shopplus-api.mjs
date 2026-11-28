@@ -165,6 +165,19 @@ export class ShopPlusConnection {
     await this.request('products.skus.addOrUpdate',{productId:id,updateProductVariants:[{id:variant,availableStockQuantity:quantity}]});
     return await this.productDetail(id);
   }
+  async updateVariantInventories({productId,variants}={}){
+    const id=identifier(productId,'ShopPlus 商品 ID');
+    if(!Array.isArray(variants)||!variants.length||variants.length>500)throw shopPlusApiError('请选择有效的商品规格','SHOPPLUS_INVENTORY_VARIANTS_INVALID');
+    const seen=new Set(),updateProductVariants=variants.map(row=>{
+      const variant=identifier(row?.id,'ShopPlus 变体 ID');
+      if(seen.has(variant))throw shopPlusApiError('商品规格重复','SHOPPLUS_INVENTORY_VARIANTS_INVALID');
+      seen.add(variant);
+      return {id:variant,availableStockQuantity:inventoryQuantity(row?.stockQuantity)};
+    });
+    await this.request('products.skus.addOrUpdate',{productId:id,updateProductVariants},{timeoutMs:SHOPPLUS_LISTING_WRITE_TIMEOUT_MS,retries:0});
+    try{return await this.productDetail(id,{timeoutMs:SHOPPLUS_LISTING_READBACK_TIMEOUT_MS});}
+    catch{throw shopPlusApiError('库存请求已提交，网站回读未完成；下次一键同步会先重新读取','SHOPPLUS_INVENTORY_READBACK_UNCERTAIN');}
+  }
   async updateVariantPrices({productId,variants}={}){
     const id=identifier(productId,'ShopPlus 商品 ID');
     if(!Array.isArray(variants)||!variants.length||variants.length>500)throw shopPlusApiError('请选择有效的商品规格','SHOPPLUS_PRICE_INVALID');

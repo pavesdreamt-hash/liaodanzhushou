@@ -13,7 +13,9 @@ import {fileRevision} from '../core/file-revision.mjs';
 import {INVENTORY_HEADERS,MAPPING_HEADERS} from '../config.mjs';
 import {parseInventory} from '../sync/history.mjs';
 import {buildSourceChangeReport,taskSeeds,evaluateSourceTasks,sameSourceIdentity,changeCounts} from '../sync/source-changes.mjs';
-import {parseMappingRows} from '../mapping/mapping.mjs';
+import {applyWizardAnswers,mappingValues,parseMappingRows} from '../mapping/mapping.mjs';
+import {assignSourceKeys} from '../mapping/source-key.mjs';
+import {buildSyncPlan} from '../sync/plan.mjs';
 import {mergeSourceSeeds,confirmedSourceOrder,migratePriceTasks,captureWebsitePrices,applyTaskReviews,catalogReviewItems,reviewFingerprint,restoreNewProductTasks} from '../sync/source-review.mjs';
 
 export const LOCAL_HISTORY_MAX_VERSIONS=100;
@@ -127,6 +129,62 @@ export class LocalInventoryStore{
     }
     const changed=JSON.stringify(document)!==before;if(changed){document.updatedAt=at;await writeJSON(this.file,document);}
     return {changed,receipts,retired:retiredSourceView(document)};
+  });}
+  async saveNewConfirmedMappings({sourceAt,previousRows,mappingState,pending}={}){return this.serial(async()=>{
+    const document=await this.read(),at=nowIso();
+    if(!sourceAt||document.latestCollection?.quality?.passed!==true||document.latestCollection.capturedAt!==sourceAt||pending?.source?.capturedAt!==sourceAt)throw new Error('来源资料已变化，本次人工对应未保存');
+    const beforeByKey=new Map((previousRows||[]).map(row=>[row.sourceKey,row])),sources=assignSourceKeys(document.latestCollection.products||[]),sourceByKey=new Map(sources.map(row=>[row.sourceKey,row]));
+    const newlyConfirmed=(mappingState?.rows||[]).filter(row=>{
+      const before=beforeByKey.get(row.sourceKey);
+      return row.status==='正常'&&Boolean(row.businessId)&&before?.status!=='正常'&&sourceByKey.has(row.sourceKey);
+    });
+    if(!newlyConfirmed.length){await writeJSON(path.join(this.paths.state,'pending-sync.json'),pending);return {changed:false,rows:[]};}
+    const saved=document.mappingRows||parseMappingRows(document.mapping),next=[...saved];
+    for(const row of newlyConfirmed){
+      const source=sourceByKey.get(row.sourceKey),index=next.findIndex(item=>item.sourceKey===row.sourceKey||sameSourceIdentity(item,source));
+      if(index>=0)next[index]={...next[index],...row,sourceRow:source.sourceRow};else next.push({...row,sourceRow:source.sourceRow});
+    }
+    const confirmed=next.filter(row=>row.status==='正常'&&row.businessId),ids=confirmed.map(row=>String(row.businessId).toUpperCase()),keys=next.map(row=>row.sourceKey);
+    if(new Set(ids).size!==ids.length)throw new Error('人工确认的网站商品已由其它来源占用，本次对应未保存');
+    if(new Set(keys).size!==keys.length)throw new Error('人工确认的来源标识发生冲突，本次对应未保存');
+    document.mappingRows=next;document.mapping=mappingValues(next);document.updatedAt=at;
+    if(document.current)document.current={...document.current,mappingRows:next};
+    await writeJSON(this.file,document);await writeJSON(path.join(this.paths.state,'pending-sync.json'),pending);
+    return {changed:true,rows:newlyConfirmed.map(row=>({...row}))};
+  });}
+  async saveAutomaticWebsiteRelations({sourceAt,relations}={}){return this.serial(async()=>{
+    const document=await this.read(),pending=await readJSON(path.join(this.paths.state,'pending-sync.json'),null),at=nowIso();
+    if(!sourceAt||document.latestCollection?.quality?.passed!==true||document.latestCollection.capturedAt!==sourceAt||pending?.source?.capturedAt!==sourceAt)throw new Error('来源资料已变化，未保存自动商品对应');
+    const requested=Array.isArray(relations)?relations:[],sources=assignSourceKeys(document.latestCollection.products||[]),answers=[],accepted=[];
+    const pendingRows=pending.mappingState?.rows||[],saved=document.mappingRows||parseMappingRows(document.mapping),used=new Map();
+    for(const row of [...pendingRows,...saved])if(row.status==='正常'&&row.businessId)used.set(String(row.businessId).toUpperCase(),row.sourceKey);
+    for(const relation of requested){
+      const source=sources.find(row=>row.sourceKey===relation?.sourceKey),rows=pendingRows.filter(row=>row.sourceKey===relation?.sourceKey),businessId=String(relation?.businessId||'').trim();
+      if(!source||rows.length!==1||!businessId||!/^[A-Za-z0-9_-]{1,30}$/.test(businessId))continue;
+      const row=rows[0],explicitlyBlocked=['本机已忽略','待确认','来源已移除'].includes(row.status)||/已取消本机确认|候选已标记不对应/u.test(String(row.note||''));
+      if(explicitlyBlocked)continue;
+      if(row.status==='正常'&&String(row.businessId).toUpperCase()===businessId.toUpperCase())continue;
+      if(row.status!=='待编号'||row.businessId)continue;
+      const owner=used.get(businessId.toUpperCase());if(owner&&owner!==row.sourceKey)continue;
+      used.set(businessId.toUpperCase(),row.sourceKey);answers.push({sourceKey:row.sourceKey,businessId});accepted.push({...relation,source});
+    }
+    if(!accepted.length)return {changed:false,relations:[],pending};
+    let mappingState=applyWizardAnswers(pending.mappingState,answers);
+    const acceptedByKey=new Map(accepted.map(row=>[row.sourceKey,row]));
+    mappingState={...mappingState,rows:mappingState.rows.map(row=>acceptedByKey.has(row.sourceKey)?{...row,note:`${String(row.note||'').replace(/；?商品编号已确认$/u,'')}；网站名称双方唯一且完全相同，已自动确认对应`.replace(/^；/u,'')}:row)};
+    mappingState={...mappingState,review:mappingState.rows.filter(row=>['待编号','待确认'].includes(row.status))};
+    const plan=buildSyncPlan({sourceSnapshot:pending.source,mappingState,inventoryValues:pending.workbook.inventory,mappingValuesBefore:pending.workbook.mapping,metadata:pending.workbook.metadata}),nextPending={...pending,mappingState,plan};
+    let nextSaved=[...saved];
+    for(const relation of accepted){
+      const target=mappingState.rows.find(row=>row.sourceKey===relation.sourceKey),index=nextSaved.findIndex(row=>row.sourceKey===relation.sourceKey||sameSourceIdentity(row,relation.source));
+      if(index>=0)nextSaved[index]={...nextSaved[index],...target};else nextSaved.push({...target});
+    }
+    const confirmed=nextSaved.filter(row=>row.status==='正常'&&row.businessId),ids=confirmed.map(row=>String(row.businessId).toUpperCase());
+    if(new Set(ids).size!==ids.length)throw new Error('自动商品对应与现有商品编号冲突，未保存');
+    document.mappingRows=nextSaved;document.mapping=mappingValues(nextSaved);document.updatedAt=at;
+    if(document.current)document.current={...document.current,mappingRows:nextSaved};
+    await writeJSON(this.file,document);await writeJSON(path.join(this.paths.state,'pending-sync.json'),nextPending);
+    return {changed:true,relations:accepted.map(({source,...row})=>row),pending:nextPending};
   });}
   async changeRetiredSource({recordId,operation,confirmed=false}={}){return this.serial(async()=>{
     if(confirmed!==true||!['clear','restore'].includes(operation))throw Error('请明确确认本机旧记录操作');

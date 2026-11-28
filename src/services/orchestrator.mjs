@@ -13,6 +13,7 @@ import {AppError,publicError} from '../core/errors.mjs';
 import {LocalInventoryStore} from '../inventory/local-store.mjs';
 import {assignSourceKeys} from '../mapping/source-key.mjs';
 import {sameSourceIdentity} from '../sync/source-changes.mjs';
+import {createSourceProductMatcher} from '../inventory/source-website-match.mjs';
 const GOOGLE_AUTH_ERROR_CODES=new Set(['GOOGLE_AUTH_EXPIRED','GOOGLE_INVALID_GRANT','GOOGLE_NOT_CONNECTED','GOOGLE_REFRESH_TOKEN_MISSING','TOKEN_DECRYPT_FAILED']);
 export function isGoogleAuthorizationError(error){const code=error?.code||'',message=String(error?.message||'');return GOOGLE_AUTH_ERROR_CODES.has(code)||(code==='GOOGLE_API_FAILED'&&/\binvalid_grant\b/i.test(message));}
 export class Orchestrator {
@@ -44,6 +45,33 @@ export class Orchestrator {
     const document=await this.localStore.read(),reviews=(document.sourceChanges?.tasks||[]).filter(task=>task.kind==='review'&&(!task.resolved||task.completion?.notificationOnly));
     const byKey=new Map(assignSourceKeys(pending.source.products).map(row=>[row.sourceKey,row])),oldById=new Map((local.current?.products||[]).map(row=>[row.businessId,row])),active=new Set(pending.mappingState.rows.filter(row=>row.status==='正常'&&row.businessId).map(row=>row.businessId));
     return pending.mappingState.rows.filter(row=>row.businessId&&(row.status==='正常'||row.status==='来源已移除'&&!active.has(row.businessId))).map(row=>row.status==='来源已移除'?{...oldById.get(row.businessId),...row,stock:'来源已移除',removed:!pending.source.products.some(source=>sameSourceIdentity(source,row))&&!reviews.some(task=>task.before&&sameSourceIdentity(task.before,row)),identityUncertain:pending.source.products.some(source=>sameSourceIdentity(source,row))||reviews.some(task=>task.before&&sameSourceIdentity(task.before,row))}:{...byKey.get(row.sourceKey),businessId:row.businessId,removed:false});
+  }
+  async automationSourceProducts(){
+    const pending=await this.loadPending(),document=await this.localStore.read(),snapshot=document.latestCollection;
+    if(!snapshot?.quality?.passed)return [];
+    const mappings=pending?.source?.capturedAt===snapshot.capturedAt?effectivePendingMappings(pending,document):document.mappingRows||[];
+    return assignSourceKeys(snapshot.products||[]).map(source=>{
+      const related=mappings.filter(row=>sameSourceIdentity(row,source)),confirmed=related.filter(row=>row.status==='正常'&&row.businessId);
+      const explicitBlock=related.find(row=>['本机已忽略','待确认','来源已移除'].includes(row.status)||/已取消本机确认|候选已标记不对应/u.test(String(row.note||'')));
+      if(explicitBlock)return {...source,identityUncertain:true,automationBlockReason:explicitBlock.status==='本机已忽略'?'来源商品已在本机明确忽略':explicitBlock.status==='来源已移除'?'旧来源对应关系已停用，重新出现后仍待确认':'来源与网站对应关系仍待人工确认'};
+      if(confirmed.length>1)return {...source,identityUncertain:true,automationBlockReason:'来源与网站对应关系不唯一'};
+      return source;
+    });
+  }
+  async reconcileAutomaticWebsiteRelations(websiteProducts=[]){
+    const pending=await this.loadPending(),document=await this.localStore.read(),sourceAt=document.latestCollection?.capturedAt;
+    if(!pending||pending.source?.capturedAt!==sourceAt||document.latestCollection?.quality?.passed!==true)return {changed:false,relations:[]};
+    const [confirmed,current]=await Promise.all([this.confirmedSourceProducts(),this.automationSourceProducts()]),matcher=createSourceProductMatcher({confirmedSources:confirmed,currentSources:current,websiteProducts}),relations=[];
+    for(const product of websiteProducts||[]){
+      const match=matcher(product),source=match.source,businessId=String(product?.productNumber||'').trim();
+      if(match.status!=='matched'||match.method!=='商品名称唯一精确匹配'||!source||source.automationBlockReason||!businessId)continue;
+      const rows=(pending.mappingState?.rows||[]).filter(row=>sameSourceIdentity(row,source));
+      if(rows.length!==1||rows[0].status!=='待编号'||rows[0].businessId||/已取消本机确认|候选已标记不对应/u.test(String(rows[0].note||'')))continue;
+      relations.push({sourceKey:rows[0].sourceKey,sourceName:source.sourceName,businessId,remoteProductId:product.remoteProductId,method:match.method});
+    }
+    const unique=relations.filter((row,index,all)=>all.findIndex(item=>item.sourceKey===row.sourceKey)===index&&all.filter(item=>String(item.businessId).toUpperCase()===String(row.businessId).toUpperCase()).length===1),result=await this.localStore.saveAutomaticWebsiteRelations({sourceAt,relations:unique});
+    if(result.changed)this.pending=result.pending;
+    return result;
   }
   async sourceChanges(catalog,websiteCheck=null,options={}){
     const pending=await this.loadPending(),local=await this.localStore.getView();
@@ -113,9 +141,12 @@ export class Orchestrator {
       const latest=await this.localStore.read();
       if(sourceAt!==latest.latestCollection?.capturedAt||!sourceAt||sourceAt!==this.pending.source?.capturedAt||!mappingFingerprint||mappingFingerprint!==stableHash(this.pending.mappingState.rows))throw new AppError('来源资料或对应关系已变化，请关闭后重新核对',{stage:'商品映射',code:'MAPPING_CHANGED'});
     }
-    const mappingState=applyWizardAnswers(this.pending.mappingState,answers);const plan=buildSyncPlan({sourceSnapshot:this.pending.source,mappingState,
+    const previousRows=this.pending.mappingState.rows,mappingState=applyWizardAnswers(this.pending.mappingState,answers);const plan=buildSyncPlan({sourceSnapshot:this.pending.source,mappingState,
       inventoryValues:this.pending.workbook.inventory,mappingValuesBefore:this.pending.workbook.mapping,metadata:this.pending.workbook.metadata});
-    this.pending={...this.pending,mappingState,plan};await writeJSON(this.pendingFile,this.pending);if(plan.requiresInput)return {action:'mapping-input',warnings:this.pending.source?.quality?.warnings||[],plan:planFileView(plan),mapping:mappingState};
+    this.pending={...this.pending,mappingState,plan};
+    if((this.pending.storage||this.pendingStorage)==='local')await this.localStore.saveNewConfirmedMappings({sourceAt:this.pending.source.capturedAt,previousRows,mappingState,pending:this.pending});
+    else await writeJSON(this.pendingFile,this.pending);
+    if(plan.requiresInput)return {action:'mapping-input',warnings:this.pending.source?.quality?.warnings||[],plan:planFileView(plan),mapping:mappingState};
     if(plan.firstSync&&!confirmFirstSync)return {action:'first-confirmation',warnings:this.pending.source?.quality?.warnings||[],plan:planFileView(plan),mapping:mappingState};
     this.running=true;try{return await this.executePending();}catch(error){const old=await this.state(),failedAt=new Date().toISOString();if(isGoogleAuthorizationError(error))old.googleAuthorization={status:'invalid',invalidAt:failedAt,code:'GOOGLE_AUTH_EXPIRED'};await writeJSON(this.stateFile,{...old,googleWrite:'失败',workflow:'waiting_confirmation',latest:{ok:false,at:failedAt,error:publicError(error)}});throw error;}finally{this.running=false;}
   }
