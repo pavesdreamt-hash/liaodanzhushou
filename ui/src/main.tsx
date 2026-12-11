@@ -7,6 +7,8 @@ import desktopWorkbenchHtml from './chat-workbench-desktop.html?raw';
 import facebookChatHtml from './fb-chat.html?raw';
 import ordersHtml from './confirmed/orders.html?raw';
 import inventoryHtml from './confirmed/inventory.html?raw';
+import trafficHtml from './traffic.html?raw';
+import {installTraffic} from './traffic';
 import profitHtml from './confirmed/profit.html?raw';
 import assistantHtml from './confirmed/assistant.html?raw';
 import settingsHtml from './confirmed/settings.html?raw';
@@ -47,7 +49,7 @@ import {installSoftwareUpdate} from './software-update';
 const UI_BUILD_MARKER='liaodan-assistant-next-ui';
 document.documentElement.dataset.build=UI_BUILD_MARKER;
 
-type Page='workbench'|'fb-chat'|'orders'|'inventory'|'source'|'profit'|'assistant'|'settings'|'product'|'order'|'profit-detail';
+type Page='traffic'|'workbench'|'fb-chat'|'orders'|'inventory'|'source'|'profit'|'assistant'|'settings'|'product'|'order'|'profit-detail';
 type DragRect={left:number;top:number;width:number;height:number};
 type DragArea={right:number;blocked:boolean;workbenchRects:DragRect[]};
 const chatPages=new Set<Page>(['order','workbench']);
@@ -55,14 +57,14 @@ const productPages=new Set<Page>(['inventory','source','product']);
 const restoredPages=new Set<Page>(['inventory','source','profit','assistant','settings','product','profit-detail']);
 const moduleStyle=(name:string,css:string)=>`<style data-ui-module="${name}">${css}</style>`;
 const pages:Record<Page,string>={
-  workbench:desktopWorkbenchHtml,'fb-chat':facebookChatHtml,orders:ordersHtml,inventory:inventoryHtml,source:sourceLibraryHtml,profit:profitHtml,
+  traffic:trafficHtml,workbench:desktopWorkbenchHtml,'fb-chat':facebookChatHtml,orders:ordersHtml,inventory:inventoryHtml,source:sourceLibraryHtml,profit:profitHtml,
   assistant:assistantHtml,settings:settingsHtml,product:productHtml,order:orderHtml,
   'profit-detail':profitDetailHtml
 };
 
 const routeByLabel:Record<string,Page>={
   '聊单工作台':'workbench','FB聊天':'fb-chat','订单管理':'orders','订单与客户':'orders','商品库存':'inventory',
-  '利润核算':'profit','利润':'profit','助手配置':'assistant','助手设置':'assistant','连接与设置':'settings'
+  '投流管理':'traffic','利润核算':'profit','利润':'profit','助手配置':'assistant','助手设置':'assistant','连接与设置':'settings'
 };
 
 const sameDragRects=(first:DragRect[],second:DragRect[])=>first.length===second.length&&first.every((rect,index)=>{
@@ -116,7 +118,7 @@ function ConfirmedApp(){
     cleanup.current?.();cleanup.current=undefined;
     const current=frame.current;const doc=current?.contentDocument;const win=current?.contentWindow as (Window&{lucide?:{createIcons:(options?:{nodes?:Array<Document|Element>;attrs?:Record<string,string|number>})=>void}})|null;
     if(!current||!doc||!win)return;
-    if(page==='source')prepareSourceUnifiedShell(doc);
+    if(page==='source'||page==='traffic')prepareSourceUnifiedShell(doc);
     const navButtons=Array.from(doc.querySelectorAll('aside button,nav button'));
     for(const button of navButtons){
       const text=(button.textContent||'').replace(/\s+/g,'').trim();
@@ -146,6 +148,15 @@ function ConfirmedApp(){
         profitButton.innerHTML='<i data-lucide="chart-no-axes-combined"></i><span>利润核算</span>';
         inventory.after(profitButton);
       }
+    }
+    const profitNav=Array.from(doc.querySelectorAll<HTMLButtonElement>('aside button')).find(button=>button.textContent?.trim()==='利润核算');
+    if(profitNav){
+      const trafficNav=doc.createElement('button');
+      trafficNav.type='button';
+      trafficNav.className=profitNav.className.replace(/\b(on|active)\b/g,'').trim();
+      trafficNav.title='投流管理';
+      trafficNav.innerHTML='<i data-lucide="megaphone"></i><span>投流管理</span>';
+      profitNav.before(trafficNav);
     }
     const navIcons:Record<string,string>={'聊单工作台':'messages-square','FB聊天':'scan-search','订单管理':'archive','商品库存':'boxes','利润核算':'chart-no-axes-combined','助手配置':'bot','连接与设置':'settings'};
     const activeNavPage:Page=page==='source'||page==='product'?'inventory':page==='order'?'orders':page==='profit-detail'?'profit':page;
@@ -179,6 +190,7 @@ function ConfirmedApp(){
     if(page==='order'){
       disposers.push(installOrderLayout(doc,win,desktop,chrome,{removeChatWorkspace:true}));
     }else if(page!=='workbench'&&page!=='fb-chat')disposers.push(installUnifiedLayout(doc,win,desktop,chrome));
+    if(page==='traffic')installTraffic(doc);
     if(page==='order')installEmptyWorkspace(doc,page);
     if(restoredPages.has(page)){
       disposers.push(installRestoredPage(doc,win,page as 'inventory'|'source'|'profit'|'assistant'|'settings'|'product'|'profit-detail',{

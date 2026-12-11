@@ -3,29 +3,126 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {openOrderDatabase} from '../src/orders/database.mjs';
 import {OrderAppService} from '../src/orders/order-app-service.mjs';
 import {OrderRepository} from '../src/orders/order-repository.mjs';
 import {OrderService} from '../src/orders/order-service.mjs';
-import {CustomerRisk,CUSTOMER_RISK_KEY,customerPhone} from '../src/orders/customer-risk.mjs';
+import {CustomerRisk,CUSTOMER_RISK_KEY,phoneCore} from '../src/orders/customer-risk.mjs';
 import {createVerifiedBackup,validateOrderDatabaseFile} from '../src/orders/order-data-protection.mjs';
-import {DatabaseSync} from 'node:sqlite';
-async function fixture(t){const dir=await mkdtemp(path.join(os.tmpdir(),'customer-risk-')),db=await openOrderDatabase({userDataPath:dir}),app=new OrderAppService({database:db,userDataPath:dir}),service=new OrderService(new OrderRepository(db));t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
- const order=(phone='+971500000001',country='United Arab Emirates')=>service.createOrder({source:'manual',shopplus_order_no:'FICTIONAL-'+Math.random(),currency:'AED',customer_full_name:'Fictional Risk Test',customer_phone:phone,country,city:'Dubai',street:'Fictional Street',residence:'Fictional Building',order_total:'100.00',product_total:'100.00',discount_amount:'0',items:[{sku_code:'YB01',product_name_snapshot:'Fictional',quantity:1,unit_list_price:'100.00',unit_actual_price:'100.00',unit_cost_snapshot:'10.00',cost_source:'fictional'}]});
- const add=phones=>app.customerRisk.add({phones,country:'AE',reason:'虚构测试名单',confirmed:true});return {dir,db,app,order,add};}
-const blocked=e=>e.code==='CUSTOMER_BLACKLIST_BLOCKED';
-test('phone matching normalizes prefixes but never matches suffixes or an unknown national country',()=>{for(const p of ['+971 50 000 0001','00971500000001','0500000001','+٩٧١٥٠٠٠٠٠٠٠١'])assert.equal(customerPhone(p,'AE'),'971500000001');assert.equal(customerPhone('0500000001',''),null);assert.notEqual(customerPhone('+15000000001'),customerPhone('+971500000001'));});
-test('batch validation is atomic, duplicates are merged and no confirmation means no writes',async t=>{const f=await fixture(t);assert.throws(()=>f.add('+971500000001\nnot-a-number'),/未保存/);assert.equal(f.app.customerRisk.view().entries.length,0);assert.throws(()=>f.app.customerRisk.add({phones:'+971500000001',reason:'x'}),/人工确认/);const r=f.add('+971500000001\n00971500000001');assert.equal(r.added,1);assert.equal(r.entries.length,1);assert.equal(f.add('+971500000001').duplicates,1);});
-test('existing and incoming orders remain visible; blacklist blocks confirmation, shipment and correction',async t=>{const f=await fixture(t),one=f.order(),other=f.order('+971500000002');f.add('+971500000001');const two=f.order('0500000001');assert.equal(f.app.detail({id:one.id}).customerRisk.blocked,true);assert.equal(f.app.detail({id:two.id}).customerRisk.blocked,true);assert.equal(f.app.list({}).length,3);assert.equal(f.app.list({}).find(r=>r.id===one.id).needsReview,true);assert.throws(()=>f.app.confirmOrder({orderId:one.id,note:'fixture'}),blocked);const parcel=new OrderRepository(f.db).getOrder(one.id).packages[0];for(const method of ['updatePackageStatus','correctPackageStatus'])assert.throws(()=>f.app[method]({packageId:parcel.id,status:'shipped_pending',reason:'fixture'}),blocked);assert.throws(()=>f.app.editOrder({orderId:one.id,status:'outbound_processing'}),blocked);assert.equal(f.app.confirmOrder({orderId:other.id,note:'正常订单测试'}).confirmed,true);assert.equal(f.app.customerRisk.inspect(other.id).blocked,false);});
-test('editing the effective phone does not release a hold; billing phone also matches',async t=>{const f=await fixture(t),order=f.order();f.add('+971500000001');f.app.updateRecipient({orderId:order.id,field:'phone',value:'+971500000009',reason:'虚构更正'});assert.equal(f.app.customerRisk.inspect(order.id).blocked,true);const second=f.order('+971500000003');f.db.prepare('UPDATE orders SET billing_phone=?,billing_country=? WHERE id=?').run('+971500000001','AE',second.id);assert.equal(f.app.customerRisk.inspect(second.id).blocked,true);});
-test('old report tokens, preview and report completion cannot bypass a new ban',async t=>{const f=await fixture(t),order=f.order(),token='fictional-report-token';f.app.reports.set(token,{orderId:order.id,createdAt:Date.now(),content:'fictional',filename:'fixture.txt'});assert.equal(f.app.reportForSave(token).content,'fictional');f.add('+971500000001');assert.throws(()=>f.app.reportForSave(token),blocked);assert.throws(()=>f.app.reportSaved(token),blocked);assert.throws(()=>f.app.previewPackageTxt({orderId:order.id}),blocked);assert.equal(f.db.prepare('SELECT reported_at FROM packages WHERE order_id=?').get(order.id).reported_at,null);});
-test('manual unblock requires reason, confirmation and current revision; second matching phone still locks',async t=>{const f=await fixture(t),order=f.order();f.db.prepare('UPDATE orders SET billing_phone=?,billing_country=? WHERE id=?').run('+971500000002','AE',order.id);f.add('+971500000001\n+971500000002');const a=f.app.customerRisk.view().entries[0];for(const p of [{},{confirmed:true},{confirmed:true,reason:'fixture',revision:999}])assert.throws(()=>f.app.customerRisk.unblock({entryId:a.id,...p}));f.app.customerRisk.unblock({entryId:a.id,revision:a.revision,reason:'人工核实',confirmed:true});assert.equal(f.app.customerRisk.inspect(order.id).blocked,true);const b=f.app.customerRisk.view().entries.find(e=>e.active);f.app.customerRisk.unblock({entryId:b.id,revision:b.revision,reason:'人工核实第二号码',confirmed:true});assert.equal(f.app.customerRisk.inspect(order.id).blocked,false);assert.ok(f.app.customerRisk.view().events.some(e=>e.type==='customer_unblocked'&&e.reason==='人工核实'));f.add('+971500000001');assert.equal(f.app.customerRisk.inspect(order.id).blocked,true);});
-test('a new service instance and a verified order backup preserve locks and audit',async t=>{const f=await fixture(t),order=f.order();f.add('+971500000001');const again=new CustomerRisk(f.db);assert.equal(again.inspect(order.id).blocked,true);const file=path.join(f.dir,'risk-backup.sqlite');await createVerifiedBackup(f.db,file);assert.equal(validateOrderDatabaseFile(file).valid,true);const backup=new DatabaseSync(file);try{const risk=new CustomerRisk(backup);assert.equal(risk.inspect(order.id).blocked,true);assert.equal(risk.view().entries.length,1);}finally{backup.close();}});
-test('corrupt risk state fails closed, remains visible and is never silently reset',async t=>{const f=await fixture(t),order=f.order();f.db.prepare('INSERT INTO app_preferences(key,value,updated_at) VALUES(?,?,?)').run(CUSTOMER_RISK_KEY,'not-json',new Date().toISOString());assert.equal(f.app.detail({id:order.id}).customerRisk.unavailable,true);assert.throws(()=>f.app.confirmOrder({orderId:order.id,note:'fixture'}),e=>e.code==='CUSTOMER_RISK_UNAVAILABLE');assert.equal(f.db.prepare('SELECT value FROM app_preferences WHERE key=?').get(CUSTOMER_RISK_KEY).value,'not-json');});
-test('reblocking locks historical matched orders even if their phone was changed after manual release',async t=>{const f=await fixture(t),order=f.order();f.add('+971500000001');const entry=f.app.customerRisk.view().entries[0];f.app.customerRisk.unblock({entryId:entry.id,revision:entry.revision,reason:'人工放行',confirmed:true});f.db.prepare('UPDATE orders SET customer_phone=? WHERE id=?').run('+971500000009',order.id);f.add('+971500000001');assert.equal(f.app.customerRisk.inspect(order.id).blocked,true);});
-test('failed atomic writes leave the complete blacklist and audit unchanged',async t=>{const f=await fixture(t);f.add('+971500000001');const before=f.db.prepare('SELECT value FROM app_preferences WHERE key=?').get(CUSTOMER_RISK_KEY).value;f.db.exec("CREATE TRIGGER risk_write_failure BEFORE UPDATE ON app_preferences BEGIN SELECT RAISE(ABORT,'fictional write failure'); END");assert.throws(()=>f.add('+971500000002'),/fictional write failure/);assert.equal(f.db.prepare('SELECT value FROM app_preferences WHERE key=?').get(CUSTOMER_RISK_KEY).value,before);f.db.exec('DROP TRIGGER risk_write_failure');assert.equal(f.add('+971500000002').added,1);});
-test('draft phone edits keep the original hit locked and direct draft activation is blocked',async t=>{const f=await fixture(t);f.add('+971500000001');let draft=f.app.drafts.create({requestId:'fictional-risk-draft'});draft=await f.app.drafts.save({orderId:draft.id,revision:draft.draftRevision,fields:{phone:'+971500000001',country:'AE'}});assert.equal(draft.customerRisk.blocked,true);draft=await f.app.drafts.save({orderId:draft.id,revision:draft.draftRevision,fields:{phone:'+971500000009'}});assert.equal(draft.customerRisk.blocked,true);assert.throws(()=>f.app.drafts.activate({orderId:draft.id,note:'attempt'}),blocked);});
-test('Shoplus API orders are imported and locked, without rejecting the sync batch',async t=>{const f=await fixture(t);f.add('+971500000001');const raw={id:'fictional-api-id',orderNo:'FICTIONAL-RISK-API',currency:'AED',createTime:'2026-12-11 10:00:00',phone:'+971500000001',payTotalAmount:'100.00',payItemAmount:'100.00',itemsAmount:'100.00',discountsAmount:'0.00',orderShipping:{payShipAmount:'0.00'},shippingAddress:{firstName:'Fictional',lastName:'Risk',phone:'+971500000001',country:'United Arab Emirates',city:'Dubai',address1:'Fictional Street',address2:'Fictional Residence'},orderItems:[{id:'fictional-item-id',title:'YB01 Fictional',quantity:1,skuCode:'YB01',saleAmount:'100.00',payAmount:'100.00',variantPrice:'100.00'}]};const result=await f.app.syncShopPlusApiOrders({orders:[raw]});assert.equal(result.imported,1);const row=f.app.list({})[0];assert.equal(row.customerRisk.blocked,true);assert.equal(f.app.detail({id:row.id}).customerRisk.blocked,true);assert.equal((await f.app.syncShopPlusApiOrders({orders:[raw]})).existing,1);});
-test('a locked order can still be cancelled without releasing its risk hold',async t=>{const f=await fixture(t),order=f.order();f.add('+971500000001');const parcel=new OrderRepository(f.db).getOrder(order.id).packages[0];const detail=f.app.updatePackageStatus({packageId:parcel.id,status:'cancelled_before_outbound',note:'虚构取消原因'});assert.equal(detail.packages[0].status,'cancelled_before_outbound');assert.equal(detail.customerRisk.blocked,true);});
-test('a different orderId cannot disguise the owner of a blacklisted package',async t=>{const f=await fixture(t),order=f.order(),normal=f.order('+971500000009');f.app.confirmOrder({orderId:order.id,note:'先前已确认'});const parcel=new OrderRepository(f.db).getOrder(order.id).packages[0];f.add('+971500000001');for(const method of ['updatePackageStatus','correctPackageStatus'])assert.throws(()=>f.app[method]({packageId:parcel.id,orderId:normal.id,status:'outbound_processing',reason:'spoofed owner'}),blocked);assert.equal(new OrderRepository(f.db).getOrder(order.id).packages[0].package_status,'unshipped');});
-test('whitespace and ignored id fields cannot bypass the real order or package target',async t=>{const f=await fixture(t),order=f.order(),normal=f.order('+971500000009'),parcel=new OrderRepository(f.db).getOrder(order.id).packages[0];f.add('+971500000001');assert.throws(()=>f.app.confirmOrder({orderId:' '+order.id+' ',note:'attempt'}),blocked);for(const method of ['updatePackageStatus','correctPackageStatus'])assert.throws(()=>f.app[method]({packageId:' '+parcel.id+' ',orderId:normal.id,status:'outbound_processing',reason:'attempt'}),blocked);assert.throws(()=>f.app.previewPackageTxt({packageId:parcel.id,id:normal.id}),blocked);assert.equal(new OrderRepository(f.db).getOrder(order.id).order_confirmed,0);});
+
+async function fixture(t){
+  const dir=await mkdtemp(path.join(os.tmpdir(),'customer-risk-warning-'));
+  const db=await openOrderDatabase({userDataPath:dir});
+  const app=new OrderAppService({database:db,userDataPath:dir});
+  const service=new OrderService(new OrderRepository(db));
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const order=(phone='+971500000001',country='United Arab Emirates')=>service.createOrder({source:'manual',shopplus_order_no:'FICTIONAL-'+Math.random(),currency:'AED',customer_full_name:'Fictional Risk Test',customer_phone:phone,country,city:'Dubai',street:'Fictional Street',residence:'Fictional Building',order_total:'100.00',product_total:'100.00',discount_amount:'0',items:[{sku_code:'YB01',product_name_snapshot:'Fictional',quantity:1,unit_list_price:'100.00',unit_actual_price:'100.00',unit_cost_snapshot:'10.00',cost_source:'fictional'}]});
+  const add=phones=>app.customerRisk.add({phones,country:'AE',reason:'虚构测试名单',confirmed:true});
+  return {dir,db,app,order,add};
+}
+
+test('compares the entire core number across UAE country and trunk formats',()=>{
+  for(const value of ['+971 50 000 0001','971500000001','00971500000001','+9710500000001','9710500000001','0500000001','500000001','+٩٧١٥٠٠٠٠٠٠٠١'])assert.equal(phoneCore(value,'AE'),'500000001');
+  assert.equal(phoneCore('0500000001'),'500000001');
+  assert.equal(phoneCore('+92 333 0000001'),'3330000001');
+  assert.equal(phoneCore('+962790000001'),'790000001');
+  assert.equal(phoneCore('962790000001'),'790000001');
+  assert.equal(phoneCore('+7 9000000001'),'9000000001');
+  assert.equal(phoneCore('79000000001'),'9000000001');
+  assert.equal(phoneCore('12345678901'),'12345678901');
+  assert.notEqual(phoneCore('12345678901'),phoneCore('+1 2345678901'));
+  for(const value of ['50000001','5000000019','9715000000019','not-a-phone'])assert.notEqual(phoneCore(value,'AE'),'500000001');
+});
+
+test('invalid batches remain atomic and duplicate cores merge',async t=>{
+  const f=await fixture(t);assert.throws(()=>f.add('500000001\ninvalid'),/未保存/);
+  assert.throws(()=>f.add('+972501234567'),/未保存/);
+  assert.equal(f.app.customerRisk.view().entries.length,0);
+  assert.throws(()=>f.app.customerRisk.add({phones:'500000001',reason:'x'}),/人工确认/);
+  const result=f.add('500000001\n+971500000001\n00971500000001');
+  assert.equal(result.added,1);assert.equal(result.duplicates,2);assert.equal(result.entries.length,1);
+  assert.equal(f.add('0500000001').duplicates,1);
+  assert.equal(f.add('9710500000001').duplicates,1);
+});
+
+test('an explicitly prefixed non-UAE number matches the same full national core',async t=>{
+  const f=await fixture(t),one=f.order('3330000001','Pakistan');
+  f.add('+92 333 0000001');
+  assert.equal(f.app.detail({id:one.id}).customerRisk.flagged,true);
+  assert.equal(f.app.customerRisk.view().matchedOrders,1);
+});
+
+test('Jordan and Russia country prefixes import and match',async t=>{
+  const f=await fixture(t),jordan=f.order('+962790000001','Jordan'),russia=f.order('+79000000001','Russia');
+  assert.equal(f.add('+962790000001\n+7 9000000001').added,2);
+  assert.equal(f.app.detail({id:jordan.id}).customerRisk.flagged,true);
+  assert.equal(f.app.detail({id:russia.id}).customerRisk.flagged,true);
+});
+
+test('a flagged order stays visible and can be confirmed and shipped',async t=>{
+  const f=await fixture(t),one=f.order(),other=f.order('+971500000002');f.add('500000001');
+  assert.equal(f.app.detail({id:one.id}).customerRisk.flagged,true);
+  assert.equal(f.app.list({}).find(r=>r.id===one.id).needsReview,true);
+  assert.equal(f.app.customerRisk.view().matchedOrders,1);
+  assert.equal(f.app.detail({id:other.id}).customerRisk.flagged,false);
+  assert.equal(f.app.confirmOrder({orderId:one.id,note:'虚构客户确认'}).confirmed,true);
+  const parcel=new OrderRepository(f.db).getOrder(one.id).packages[0];
+  const updated=f.app.updatePackageStatus({packageId:parcel.id,status:'outbound_processing',note:'虚构测试'});
+  assert.equal(updated.packages[0].status,'outbound_processing');
+  assert.equal(updated.customerRisk.flagged,true);
+});
+
+test('original, billing and effective recipient phone can trigger warning without a hold',async t=>{
+  const f=await fixture(t),one=f.order(),two=f.order('+971500000002');f.add('500000001');
+  f.app.updateRecipient({orderId:one.id,field:'phone',value:'+971500000009',reason:'虚构更正'});
+  assert.equal(f.app.detail({id:one.id}).customerRisk.flagged,true);
+  f.db.prepare('UPDATE orders SET billing_phone=?,billing_country=? WHERE id=?').run('0500000001','AE',two.id);
+  assert.equal(f.app.detail({id:two.id}).customerRisk.flagged,true);
+  assert.equal(f.app.customerRisk.read().holds.length,0);
+  f.db.prepare('UPDATE orders SET customer_phone=?,billing_phone=NULL WHERE id=?').run('+971500000009',two.id);
+  assert.equal(f.app.detail({id:two.id}).customerRisk.flagged,false);
+});
+
+test('manual removal needs reason and stops future warnings',async t=>{
+  const f=await fixture(t),one=f.order();f.add('500000001');const entry=f.app.customerRisk.view().entries[0];
+  assert.throws(()=>f.app.customerRisk.unblock({entryId:entry.id,revision:entry.revision,confirmed:true}),/填写/);
+  assert.throws(()=>f.app.customerRisk.unblock({entryId:entry.id,revision:999,reason:'虚构核对',confirmed:true}),/刷新/);
+  f.app.customerRisk.unblock({entryId:entry.id,revision:entry.revision,reason:'虚构人工核实',confirmed:true});
+  assert.equal(f.app.detail({id:one.id}).customerRisk.flagged,false);
+  assert.equal(f.app.customerRisk.view().matchedOrders,0);
+  assert.ok(f.app.customerRisk.view().events.some(e=>e.type==='customer_unblocked'));
+});
+
+test('older persistent holds are ignored after upgrading to warning only',async t=>{
+  const f=await fixture(t),one=f.order();f.add('500000001');
+  const state=f.app.customerRisk.read(),entry=state.entries[0];state.holds.push({orderId:one.id,entryId:entry.id,entryRevision:entry.revision,phone:entry.phone,reason:'旧版记录',createdAt:new Date().toISOString(),releasedAt:null});
+  f.db.prepare('UPDATE app_preferences SET value=? WHERE key=?').run(JSON.stringify(state),CUSTOMER_RISK_KEY);
+  assert.equal(f.app.detail({id:one.id}).customerRisk.flagged,true);
+  assert.equal(f.app.confirmOrder({orderId:one.id,note:'虚构旧记录'}).confirmed,true);
+  f.db.prepare('UPDATE orders SET customer_phone=? WHERE id=?').run('+971500000009',one.id);
+  assert.equal(f.app.detail({id:one.id}).customerRisk.flagged,false);
+});
+
+test('new service and verified order backup retain the risk list',async t=>{
+  const f=await fixture(t),one=f.order();f.add('500000001');
+  assert.equal(new CustomerRisk(f.db).inspect(one.id).flagged,true);
+  const file=path.join(f.dir,'risk-backup.sqlite');await createVerifiedBackup(f.db,file);
+  assert.equal(validateOrderDatabaseFile(file).valid,true);
+  const backup=new DatabaseSync(file);try{assert.equal(new CustomerRisk(backup).inspect(one.id).flagged,true);}finally{backup.close();}
+});
+
+test('unreadable list shows unavailable warning without stopping normal order work',async t=>{
+  const f=await fixture(t),one=f.order();f.db.prepare('INSERT INTO app_preferences(key,value,updated_at) VALUES(?,?,?)').run(CUSTOMER_RISK_KEY,'not-json',new Date().toISOString());
+  assert.equal(f.app.detail({id:one.id}).customerRisk.unavailable,true);
+  assert.equal(f.app.confirmOrder({orderId:one.id,note:'虚构正常确认'}).confirmed,true);
+  assert.equal(f.db.prepare('SELECT value FROM app_preferences WHERE key=?').get(CUSTOMER_RISK_KEY).value,'not-json');
+});
+
+test('ShopPlus imported orders are flagged without rejecting the sync batch',async t=>{
+  const f=await fixture(t);f.add('500000001');
+  const raw={id:'fictional-api-id',orderNo:'FICTIONAL-RISK-API',currency:'AED',createTime:'2026-12-11 10:00:00',phone:'0500000001',payTotalAmount:'100.00',payItemAmount:'100.00',itemsAmount:'100.00',discountsAmount:'0.00',orderShipping:{payShipAmount:'0.00'},shippingAddress:{firstName:'Fictional',lastName:'Risk',phone:'0500000001',country:'United Arab Emirates',city:'Dubai',address1:'Fictional Street',address2:'Fictional Residence'},orderItems:[{id:'fictional-item-id',title:'YB01 Fictional',quantity:1,skuCode:'YB01',saleAmount:'100.00',payAmount:'100.00',variantPrice:'100.00'}]};
+  assert.equal((await f.app.syncShopPlusApiOrders({orders:[raw]})).imported,1);
+  const row=f.app.list({})[0];assert.equal(row.customerRisk.flagged,true);
+  assert.equal((await f.app.syncShopPlusApiOrders({orders:[raw]})).existing,1);
+});

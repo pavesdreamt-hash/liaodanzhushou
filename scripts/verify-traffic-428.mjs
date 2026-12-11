@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {_electron as electron,chromium} from 'playwright-core';
+const dir=await mkdtemp(path.join(os.tmpdir(),'liaodan-traffic-')),data=path.join(dir,'data'),urlFile=path.join(dir,'url'),settings=path.join(dir,'settings.json');
+await writeFile(settings,JSON.stringify({key:null}));
+let app,browser;
+try{
+ app=await electron.launch({executablePath:path.resolve('dist/聊单助手.app/Contents/MacOS/聊单助手'),args:[`--orders-test-user-data=${data}`,`--isolated-user-data=${data}`,'--orders-test-browser-workspace',`--orders-test-browser-url-file=${urlFile}`,`--orders-test-settings=${settings}`],env:{...process.env,NODE_ENV:'test'},timeout:30000});
+ let url='';for(let i=0;i<200&&!url;i++){url=await readFile(urlFile,'utf8').catch(()=>'');if(!url)await new Promise(r=>setTimeout(r,100));}assert.ok(url);
+ browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1300,height:900}});const u=new URL(url);u.searchParams.set('page','traffic');await page.goto(u.href);
+ const errors=[];page.on('pageerror',error=>errors.push(error.message));const inner=page.frameLocator('iframe').frameLocator('iframe');await inner.locator('#tabs [data-tab="card"]').click();await inner.locator('#add').click();assert.equal(await inner.locator('input[type=time]').count(),0);const positions=await Promise.all(['date','action'].map(n=>inner.locator('[name='+n+']').boundingBox()));assert(Math.abs(positions[0].y-positions[1].y)<4);await inner.locator('[name=action]').selectOption('充值');await inner.locator('[name=name]').fill('虚构卡');await inner.locator('[name=amount]').fill('100');await inner.locator('[name=fee]').fill('2');await inner.locator('dialog form .primary').click();
+ const api=async(name,payload=null)=>{const r=await fetch(u.origin+'/api/'+encodeURIComponent(name),{method:'POST',headers:{'content-type':'application/json',origin:u.origin,referer:url,'x-app-token':u.searchParams.get('token')},body:JSON.stringify(payload)});return r.json()};
+ await inner.locator('#tabs [data-tab=sop]').click();
+ assert.equal(await inner.locator('#view ol li').count(),6);
+ await inner.locator('#view [data-tab=account]').click();await inner.locator('#add').click();
+ await inner.locator('[name=name]').fill('外币测试');await inner.locator('[name=amount]').fill('20');
+ await inner.locator('[name=currency]').fill('AED');await inner.locator('[name=paidCny]').fill('39.50');
+ await inner.locator('dialog form .primary').click();await inner.getByText('AED 20.00',{exact:true}).waitFor();
+ const daily=(await api('orders:profit-dashboard',{})).data.rows[0];
+ assert.equal(daily.accountCostCnyFen,5390);assert.equal(daily.manualAccountCnyFen,0);
+ let found=false;for(let i=0;i<30&&!found;i++){const r=await api('orders:traffic-state');found=r.data?.records?.some(x=>x.name==='虚构卡');if(!found)await new Promise(r=>setTimeout(r,100))}assert(found);
+ await inner.locator('#tabs [data-tab="account"]').click();await inner.locator('[data-account-type="ad"]').click();await inner.locator('#add').click();await inner.locator('#advertiser-form [name=name]').fill('广告账户测试');await inner.locator('#advertiser-form [name=code]').fill('90123');await inner.locator('#advertiser-form .primary').click();await inner.locator('#account-status-form [name=status]').selectOption('正常');await inner.locator('#account-status-form .primary').click();await inner.locator('#modal .close').click();
+ let advertiser=false;for(let i=0;i<30&&!advertiser;i++){const r=await api('orders:traffic-state');advertiser=r.data?.advertisers?.some(x=>x.code==='90123')&&r.data?.accountEvents?.some(x=>x.id==='ad:90123'&&x.status==='正常');if(!advertiser)await new Promise(r=>setTimeout(r,100))}assert(advertiser);
+ await inner.locator('#tabs [data-tab="spend"]').click();await inner.locator('#fb-import').click();
+ const day=new Date().toLocaleDateString('en-CA');const csv=['Reporting starts,Reporting ends,Account ID,Account name,Ad set ID,Ad set name,Ad ID,Ad name,Amount spent (USD),Impressions,Link clicks,Messaging conversations started,Purchases',`${day},${day},10001,测试账户,20001,测试广告组,30001,测试广告,10,100,5,2,1`].join('\n');
+ await inner.locator('#fb-file').setInputFiles({name:'report.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});await inner.locator('#fb-commit').waitFor({state:'visible'});await inner.locator('#fb-commit').click();
+ let report=false;for(let i=0;i<30&&!report;i++){const r=await api('orders:traffic-state');report=r.data?.records?.some(x=>x.adId==='30001');if(!report)await new Promise(r=>setTimeout(r,100))}assert(report);
+ await inner.locator('#tabs [data-tab="review"]').click();await inner.locator('#media-add').click();await inner.locator('#asset-form [name=newGroup]').fill('测试素材组');const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==','base64');await inner.locator('#asset-form [name=file]').setInputFiles({name:'image.png',mimeType:'image/png',buffer:png});await inner.locator('#asset-form [name=ad]').selectOption('10001/30001');await inner.locator('#asset-form .primary').click();await inner.locator('#modal .close').click();assert(await inner.locator('#view').innerText().then(t=>t.includes('测试素材组')));
+ const profit=await api('orders:profit-dashboard',{});assert.equal(profit.ok,true);assert(profit.data.rows.some(x=>x.adUsdCents>=1000&&x.accountCostCnyFen>=1400));
+ await page.reload();const first=page.frameLocator('iframe'),reopened=first.frameLocator('iframe');await reopened.locator('#tabs [data-tab="card"]').click();assert(await reopened.locator('tbody tr').count()>=1);await reopened.locator('#tabs [data-tab="spend"]').click();assert(await reopened.locator('body').innerText().then(t=>t.includes('测试广告')));await reopened.locator('#tabs [data-tab="review"]').click();assert(await reopened.locator('#view').innerText().then(t=>t.includes('测试素材组')));await reopened.locator('#tabs [data-tab="account"]').click();await reopened.locator('[data-account-type="ad"]').click();assert(await reopened.locator('#view').innerText().then(t=>t.includes('广告账户测试')&&t.includes('正常')));await reopened.locator('#tabs [data-tab="over"]').click();await reopened.locator('#view button[data-tab="profit"]').click();await first.locator('#ui034 h1').waitFor();assert.equal(await first.locator('#ui034 h1').innerText(),'利润核算');assert.equal(await first.locator('#ui034 .stats .stat').count(),4);assert.deepEqual(errors,[]);console.log('PACKAGED TRAFFIC PASS');
+}finally{await browser?.close();await app?.evaluate(({app})=>app.quit()).catch(()=>{});await rm(dir,{recursive:true,force:true})}

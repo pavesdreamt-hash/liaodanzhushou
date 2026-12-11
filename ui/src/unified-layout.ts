@@ -39,7 +39,7 @@ export function aliasWorkbench(doc:Document){
  * order management before the regular unified-layout installer runs.
  */
 export function prepareSourceUnifiedShell(doc:Document){
-  const root=doc.querySelector<HTMLElement>('#ui-source-library');
+  const root=doc.querySelector<HTMLElement>('#ui-source-library,#traffic');
   const main=root?.querySelector<HTMLElement>(':scope > .main');
   if(!root||!main||root.querySelector(':scope > .app'))return;
   const app=doc.createElement('div');app.className='app source-unified-app';
@@ -50,7 +50,7 @@ export function prepareSourceUnifiedShell(doc:Document){
   const release=doc.createElement('span');release.className='version';release.textContent=version;
   brand.append(logo,name,release);
   const actions=doc.createElement('div');actions.className='top-actions';
-  const status=doc.createElement('span');status.className='preview';status.textContent='来源资料';actions.append(status);top.append(brand,actions);
+  const status=doc.createElement('span');status.className='preview';status.textContent=root.id==='traffic'?'投流管理':'来源资料';actions.append(status);top.append(brand,actions);
   const shell=doc.createElement('div');shell.className='shell';
   const sidebar=doc.createElement('aside');sidebar.className='sidebar';
   const heading=doc.createElement('p');heading.className='nav-label';heading.textContent='我的工作台';
