@@ -34,6 +34,7 @@ export class CustomerRisk {
     return [...new Set([[order.customer_phone,order.country],[order.billing_phone,order.billing_country||order.country],[effective.customer_phone,effective.country]].map(([p,c])=>customerPhone(p,c)).filter(Boolean))];
   }
   checkOrder(orderId){
+    orderId=typeof orderId==='string'?orderId.trim():'';
     if(!orderId)return {blocked:false,matches:[]};
     const order=this.database.prepare('SELECT * FROM orders WHERE id=?').get(orderId);if(!order)return {blocked:false,matches:[]};
     const s=this.read(),phones=this.phones(order),entries=s.entries.filter(e=>e.active&&phones.includes(e.phone)),missing=entries.filter(e=>!s.holds.some(h=>h.orderId===orderId&&h.entryId===e.id&&h.entryRevision===e.revision&&!h.releasedAt));
@@ -62,9 +63,11 @@ export class CustomerRisk {
 // pass the current blacklist before their contents can be saved or downloaded.
 export function installCustomerRisk(app){
   const risk=app.customerRisk=new CustomerRisk(app.database,()=>app.now());
-  const orderFor=p=>p?.orderId||p?.id||(p?.packageId?app.database.prepare('SELECT order_id FROM packages WHERE id=?').get(p.packageId)?.order_id:null);
+  const id=value=>typeof value==='string'?value.trim():'';
+  const packageOrder=p=>id(p?.packageId)?app.database.prepare('SELECT order_id FROM packages WHERE id=?').get(id(p.packageId))?.order_id:null;
+  const orderFor=p=>id(p?.orderId);
   for(const name of ['confirmOrder','confirmCustomerInformation','confirmReportReview','confirmReportItem','previewPackageTxt','updatePackageStatus','correctPackageStatus','editOrder','correctOrderStatus']){
-    const original=app[name].bind(app);app[name]=function(p={}){const cancel=['cancelled_before_outbound','cancelled_after_outbound','refused','unreachable'].includes(p.status);if(!cancel||!['updatePackageStatus','correctPackageStatus','editOrder','correctOrderStatus'].includes(name))risk.assertOrder(orderFor(p));return original(p);};
+    const original=app[name].bind(app);app[name]=function(p={}){const cancel=['cancelled_before_outbound','cancelled_after_outbound','refused','unreachable'].includes(id(p.status)),packageOperation=['updatePackageStatus','correctPackageStatus'].includes(name),actualOrder=packageOperation?packageOrder(p):name==='previewPackageTxt'?(orderFor(p)||packageOrder(p)):orderFor(p);if(!cancel||!['updatePackageStatus','correctPackageStatus','editOrder','correctOrderStatus'].includes(name))risk.assertOrder(actualOrder);return original(p);};
   }
   for(const name of ['updateRecipient','restoreRecipient','applyChatSuggestion']){const original=app[name].bind(app);app[name]=function(p={}){risk.checkOrder(orderFor(p));return original(p);};}
   const report=app.reportForSave.bind(app);app.reportForSave=token=>{const value=report(token);risk.assertOrder(value.orderId);return value;};
