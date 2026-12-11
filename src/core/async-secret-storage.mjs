@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-const waiting=()=>Object.assign(new Error('系统安全存储仍在等待授权；请完成系统窗口中的操作后点击“重新检查安全存储”。当前请求不会重复发起'),{code:'AI_SECURE_STORAGE_PENDING'});
+const waiting=()=>Object.assign(new Error('正在等待 macOS 钥匙串授权。请在系统窗口输入 Mac 登录密码并选择“始终允许”，然后重新检查安全存储。若暂不授权，可拒绝并继续使用本机功能；原有密钥文件会保留。当前请求不会重复发起'),{code:'AI_SECURE_STORAGE_PENDING'});
 // A UI timeout cannot cancel the native Keychain operation. Reuse it until it
 // settles so reopening settings cannot stack native authorization dialogs.
 export function asyncSecretStorage(safeStorage,{timeoutMs=20000}={}){
@@ -13,6 +13,7 @@ export function asyncSecretStorage(safeStorage,{timeoutMs=20000}={}){
     return bounded(current.promise);
   }
   return {
+    hasPending:()=>Boolean(pending),
     isEncryptionAvailable:()=>available?Promise.resolve(true):perform('available',async()=>{available=Boolean(await safeStorage.isAsyncEncryptionAvailable());return available;}),
     encryptString:value=>perform('encrypt:'+fingerprint(value),()=>safeStorage.encryptStringAsync(value)),
     decryptString:value=>{

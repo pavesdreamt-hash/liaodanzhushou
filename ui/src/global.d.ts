@@ -16,12 +16,14 @@ declare global {
       clear: (payload:{token:string}) => Promise<{ok:boolean;data?:{cleared:boolean};error?:{message?:string}|string}>;
     };
     inventoryApp?: {
+      softwareUpdate?: {status:()=>Promise<any>;check:()=>Promise<any>;install:(id:string)=>Promise<any>;ready:()=>Promise<any>};
       orders?: Record<string, (...args: any[]) => Promise<{ok: boolean; data?: any; error?: {message?: string}}>> & {
         chatProductCatalog?: (payload?:ChatProductCatalogPayload) => Promise<{ok:boolean;data?:ChatProductCatalogResult;error?:{message?:string}}>;
       };
       localInventory?: () => Promise<{ok: boolean; data?: unknown; error?: {message?: string}}>;
       status?: () => Promise<{ok: boolean; data?: unknown; error?: {message?: string}}>;
       assistantSettings?: {
+        recheck: () => Promise<{ok: boolean; data?: unknown; error?: {message?: string}}>;
         get: () => Promise<{ok: boolean; data?: unknown; error?: {message?: string}}>;
         save: (payload: unknown) => Promise<{ok: boolean; data?: unknown; error?: {message?: string}}>;
         changeKey: (payload: unknown) => Promise<{ok: boolean; data?: unknown; error?: {message?: string}}>;
@@ -72,7 +74,7 @@ declare global {
       updatePublishStatus?: (payload: unknown) => Promise<{ok: boolean; data?: unknown; error?: {message?: string}}>;
       updateVariantInventory?: (payload: unknown) => Promise<{ok: boolean; data?: unknown; error?: {message?: string}}>;
     };
-    localProducts?: {request:(payload:any)=>Promise<{ok:boolean;data?:any;error?:{message?:string}}>} ;
+    localProducts?: {request:(payload:any)=>Promise<{ok:boolean;data?:any;error?:{message?:string}}> ;addDroppedMedia?:(payload:any,files:FileList|File[])=>Promise<{ok:boolean;data?:any;error?:{message?:string}}>} ;
   }
 }
 

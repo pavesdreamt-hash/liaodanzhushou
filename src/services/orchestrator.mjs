@@ -73,6 +73,15 @@ export class Orchestrator {
     if(result.changed)this.pending=result.pending;
     return result;
   }
+  async saveCreatedWebsiteRelation({sourceKey,businessId,remoteProductId}={}){
+    const pending=await this.loadPending(),sourceAt=pending?.source?.capturedAt;
+    if(!pending||!sourceAt)throw new Error('来源资料尚未形成可保存的正式对应');
+    const result=await this.localStore.saveAutomaticWebsiteRelations({sourceAt,relations:[{sourceKey,businessId,remoteProductId,method:'网站新建并回读'}]});
+    if(result.changed)this.pending=result.pending;
+    const current=result.pending||await this.loadPending(),saved=(current?.mappingState?.rows||[]).find(row=>row.sourceKey===sourceKey&&row.status==='正常'&&String(row.businessId).toUpperCase()===String(businessId).toUpperCase());
+    if(!saved)throw new Error('网站商品已创建，但正式来源对应尚未保存，请勿重复创建');
+    return {changed:result.changed,relation:{sourceKey,businessId,remoteProductId}};
+  }
   async sourceChanges(catalog,websiteCheck=null,options={}){
     const pending=await this.loadPending(),local=await this.localStore.getView();
     const mappings=pending?.source?.capturedAt===local.latestCollection?.capturedAt?pending.mappingState.rows:null;

@@ -1,3 +1,4 @@
+import {installCustomerRisk} from './customer-risk.mjs';
 import {DraftOrders} from './draft-orders.mjs';
 import {OrderAssistant} from './order-assistant.mjs';
 import {randomUUID,randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
@@ -93,7 +94,7 @@ export function extractAedPrice(html){if(typeof html!=='string'||html.length>3_0
   const meta=[...html.matchAll(/<meta\b[^>]*(?:property|name|itemprop)=["'](?:product:price:amount|price)["'][^>]*content=["']([^"']+)["'][^>]*>/gi),...html.matchAll(/<meta\b[^>]*content=["']([^"']+)["'][^>]*(?:property|name|itemprop)=["'](?:product:price:amount|price)["'][^>]*>/gi)];for(const match of meta){const price=finitePrice(match[1]);if(price!==null)return price;}return null;}
 
 export class OrderAppService{
-  constructor({database,userDataPath,costCatalogLoader=loadLocalCostCatalog,clock=()=>Date.now(),tokenFactory=randomUUID,beforeCommit=async()=>{},addressVerifier=null,chatAdapter=null,extractor=null,aiGateway=null,fetchImpl=globalThis.fetch}={}){if(!database)throw new TypeError('订单管理需要数据库');this.database=database;this.userDataPath=userDataPath;this.costCatalogLoader=costCatalogLoader;this.clock=clock;this.tokenFactory=tokenFactory;this.beforeCommit=beforeCommit;this.addressVerifier=addressVerifier;this.fetchImpl=fetchImpl;this.previews=new Map();this.reports=new Map();this.drafts=new DraftOrders(this);this.assistant=new OrderAssistant(this,{chatAdapter,extractor,aiGateway});}
+  constructor({database,userDataPath,costCatalogLoader=loadLocalCostCatalog,clock=()=>Date.now(),tokenFactory=randomUUID,beforeCommit=async()=>{},addressVerifier=null,chatAdapter=null,extractor=null,aiGateway=null,fetchImpl=globalThis.fetch}={}){if(!database)throw new TypeError('订单管理需要数据库');this.database=database;this.userDataPath=userDataPath;this.costCatalogLoader=costCatalogLoader;this.clock=clock;this.tokenFactory=tokenFactory;this.beforeCommit=beforeCommit;this.addressVerifier=addressVerifier;this.fetchImpl=fetchImpl;this.previews=new Map();this.reports=new Map();this.drafts=new DraftOrders(this);this.assistant=new OrderAssistant(this,{chatAdapter,extractor,aiGateway});installCustomerRisk(this);}
   invalidatePreviews(){this.previews.clear();this.reports.clear();}
   businessDashboardAvailable(){return Boolean(this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='product_profiles'").get());}
   preference(key){if(!this.businessDashboardAvailable())return null;const row=this.database.prepare('SELECT value FROM app_preferences WHERE key=?').get(key);return row?JSON.parse(row.value):null;}

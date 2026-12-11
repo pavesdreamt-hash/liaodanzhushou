@@ -406,7 +406,7 @@ export class ShopPlusProductCatalog {
         return {...product,publishStatus:result.publishStatus,stockKnown:result.stockKnown,stockQuantity:result.stockQuantity,variants:copied(result.variants||product.variants||[]),updatedAt:run.completedAt||this.now().toISOString()};
       };
       this.state.mappingCatalog=(this.state.mappingCatalog||[]).map(patch);
-      const previous=new Map([...(this.state.archivedProducts||[]),...(this.state.products||[])].map(product=>[product.remoteProductId,product])),mappedById=new Map(this.state.mappingCatalog.map(product=>[product.remoteProductId,product])),active=[],archived=[],at=run.completedAt||this.now().toISOString();
+      const previous=new Map([...(this.state.archivedProducts||[]),...(this.state.products||[])].map(product=>[product.remoteProductId,patch(product)])),mappedById=new Map(this.state.mappingCatalog.map(product=>[product.remoteProductId,product])),active=[],archived=[],at=run.completedAt||this.now().toISOString();
       for(const remoteProductId of new Set([...previous.keys(),...mappedById.keys()])){
         const mapped=mappedById.get(remoteProductId),prior=previous.get(remoteProductId),media=prior?{image:prior.image||null,images:copied(prior.images||[])}:{image:null,images:[]},product={...prior,...mapped,...media};
         if(product.publishStatus===1&&product.stockKnown===true&&Number(product.stockQuantity)>0){const {archivedAt,archivedReason,...current}=product;active.push(current);}

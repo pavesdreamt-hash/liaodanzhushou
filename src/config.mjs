@@ -2,6 +2,9 @@
 // uses APP_NAME for the userData directory, so this product stays independent
 // database, WhatsApp session, credentials and preferences.
 export const APP_NAME='Liaodan Assistant Live';
+// Electron uses the application name as the macOS Keychain service name.
+// Keep userData on APP_NAME while secure settings use a stable, dedicated item.
+export const SECURE_STORAGE_APP_NAME='Liaodan Assistant Secure';
 export const DISPLAY_NAME='聊单助手';
 export const SOURCE_URL='https://www.kdocs.cn/l/ccFsTP9rvhmp';
 export const SOURCE_SHEET='产品';

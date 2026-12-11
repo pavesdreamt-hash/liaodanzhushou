@@ -28,16 +28,16 @@ export class DesktopOAuth {
   async createClient(redirectUri='http://127.0.0.1',{loadStoredToken=true}={}){
     const {clientId,clientSecret}=credentials(await readJSON(this.credentialFile));const client=this.oauthClientFactory(clientId,clientSecret,redirectUri);
     if(loadStoredToken&&await this.tokenStored()){
-      if(!this.safeStorage.isEncryptionAvailable())throw new AppError('系统安全存储当前不可用，不能解密Google授权',{stage:'Google授权',code:'SAFE_STORAGE_UNAVAILABLE'});
-      try{const encrypted=Buffer.from((await readFile(this.tokenFile,'utf8')).trim(),'base64'),refresh_token=this.safeStorage.decryptString(encrypted);client.setCredentials({refresh_token});}
-      catch{throw new AppError('Google授权安全存储无法解密，请重新连接',{stage:'Google授权',code:'TOKEN_DECRYPT_FAILED'});}
+      if(!await this.safeStorage.isEncryptionAvailable())throw new AppError('系统安全存储当前不可用，不能解密Google授权',{stage:'Google授权',code:'SAFE_STORAGE_UNAVAILABLE'});
+      try{const encrypted=Buffer.from((await readFile(this.tokenFile,'utf8')).trim(),'base64'),refresh_token=await this.safeStorage.decryptString(encrypted);client.setCredentials({refresh_token});}
+      catch(error){if(error?.code==='AI_SECURE_STORAGE_PENDING')throw error;throw new AppError('Google授权安全存储无法解密，请重新连接',{stage:'Google授权',code:'TOKEN_DECRYPT_FAILED'});}
     }
     client.on('tokens',tokens=>{if(tokens.refresh_token)this.saveRefreshToken(tokens.refresh_token).catch(error=>this.log('Google授权','保存refresh token失败',{error:publicError(error)}));});
     return client;
   }
   async saveRefreshToken(value){
-    if(!value)return;if(!this.safeStorage.isEncryptionAvailable())throw new AppError('系统安全存储不可用，拒绝明文保存Google令牌',{stage:'Google授权',code:'SAFE_STORAGE_UNAVAILABLE'});
-    const encrypted=this.safeStorage.encryptString(value);await atomicWrite(this.tokenFile,encrypted.toString('base64')+'\n');
+    if(!value)return;if(!await this.safeStorage.isEncryptionAvailable())throw new AppError('系统安全存储不可用，拒绝明文保存Google令牌',{stage:'Google授权',code:'SAFE_STORAGE_UNAVAILABLE'});
+    const encrypted=await this.safeStorage.encryptString(value);await atomicWrite(this.tokenFile,encrypted.toString('base64')+'\n');
   }
   async status(){const configured=await this.configured(),stored=configured&&await this.tokenStored();return {configured,connected:stored&&!this.authorizationInvalid,needsReconnect:stored&&this.authorizationInvalid};}
   markAuthorizationInvalid(){this.client=null;this.authorizationInvalid=true;}

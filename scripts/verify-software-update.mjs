@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import os from 'node:os';
+import {mkdtemp,mkdir,readFile,writeFile,rm,cp} from 'node:fs/promises';
+import {spawn,execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {DatabaseSync} from 'node:sqlite';
+import {chromium} from 'playwright-core';
+import {extractAll,createPackage} from '@electron/asar';
+import {taskActionsFixture} from '../test/fixtures/task-actions.mjs';
+import {openOrderDatabase,orderDatabasePath} from '../src/orders/database.mjs';
+import {OrderRepository} from '../src/orders/order-repository.mjs';
+import {OrderService} from '../src/orders/order-service.mjs';
+import {publishUpdate} from './publish-update.mjs';
+import {inspectApp,hashFile} from '../src/core/software-update.mjs';
+const run=promisify(execFile),wait=ms=>new Promise(r=>setTimeout(r,ms));
+const root=path.resolve('.'),source=path.resolve(process.env.LIAODAN_TEST_APP||'dist/聊单助手.app'),out=path.join(root,'artifacts/in-app-update-4.2.4');await mkdir(out,{recursive:true});
+const tmp=await mkdtemp(path.join(os.tmpdir(),'liaodan-update-rounds-')),channel=path.join(tmp,'channel'),state=path.join(tmp,'update-state'),data=path.join(tmp,'data'),urlFile=path.join(tmp,'url.txt'),installDir=path.join(tmp,'Applications'),installed=path.join(installDir,'聊单助手.app');
+const rollbackOnly=process.env.LIAODAN_ROLLBACK_ONLY==='1';
+const f=await taskActionsFixture();let browser,child;const pids=new Set(),rounds=[],logs=[];
+const poll=async(fn,limit=75000)=>{const end=Date.now()+limit;let value;while(Date.now()<end){value=await fn();if(value)return value;await wait(150);}throw Error('等待超时');};
+const readURL=()=>readFile(urlFile,'utf8').catch(()=>'');
+const api=async(url,channel,payload)=>{const u=new URL(url),r=await fetch(u.origin+'/api/'+encodeURIComponent(channel),{method:'POST',headers:{'content-type':'application/json','origin':u.origin,'referer':url,'x-app-token':u.searchParams.get('token')},body:JSON.stringify(payload??null)});const v=await r.json();if(!v.ok)throw Error(v.error?.message||channel);return v.data;};
+const capture=async(url,name)=>{const page=await browser.newPage({viewport:{width:1280,height:820}});await page.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());await page.goto(url);await page.frameLocator('iframe').getByRole('button',{name:'检查软件更新',exact:true}).waitFor();await page.frameLocator('iframe').getByRole('button',{name:'检查软件更新',exact:true}).click();await page.screenshot({path:path.join(out,name+'.png')});return page;};
+const launch=async(extra=[])=>{await rm(urlFile,{force:true});child=spawn(path.join(installed,'Contents/MacOS/聊单助手'),[`--orders-test-user-data=${data}`,'--orders-test-browser-workspace',`--orders-test-browser-url-file=${urlFile}`,`--orders-test-update-channel=${channel}`,`--orders-test-update-state=${state}`,`--orders-test-update-timeout=${extra.includes('--orders-test-update-no-health')?35:75}`,...extra],{env:{...process.env,NODE_ENV:'test'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',b=>logs.push(String(b)));child.stderr.on('data',b=>logs.push(String(b)));pids.add(child.pid);return poll(readURL,45000);};
+const stop=async(pid)=>{try{process.kill(pid,'SIGTERM');}catch{return;}await poll(async()=>{try{process.kill(pid,0);return false;}catch{return true;}},20000);pids.delete(pid);};
+async function baseline(){await rm(installed,{recursive:true,force:true});await run('/usr/bin/ditto',[source,installed]);const archive=path.join(installed,'Contents/Resources/app.asar'),unpacked=path.join(tmp,'fixture-asar');await rm(unpacked,{recursive:true,force:true});extractAll(archive,unpacked);const pkg=JSON.parse(await readFile(path.join(unpacked,'package.json'),'utf8'));pkg.version='4.2.3';await writeFile(path.join(unpacked,'package.json'),JSON.stringify(pkg));await rm(archive);await createPackage(unpacked,archive);await rm(unpacked,{recursive:true,force:true});await run('/usr/libexec/PlistBuddy',['-c','Set :CFBundleShortVersionString 4.2.3',path.join(installed,'Contents/Info.plist')]);await run('/usr/libexec/PlistBuddy',['-c','Set :CFBundleVersion 4.2.3',path.join(installed,'Contents/Info.plist')]);await run('/usr/bin/codesign',['--force','--sign','-','--requirements',path.join(root,'resources/macos-designated-requirement.txt'),installed]);}
+function assertData(){const db=new DatabaseSync(orderDatabasePath(data),{readOnly:true});try{assert.equal(db.prepare("SELECT COUNT(*) n FROM orders WHERE shopplus_order_no='UPDATE-FICTIONAL'").get().n,1);assert.equal(db.prepare('SELECT COUNT(*) n FROM order_items').get().n,1);assert.equal(Object.values(db.prepare('PRAGMA quick_check').get())[0],'ok');}finally{db.close();}}
+try{
+  await cp(f.dir,data,{recursive:true});await mkdir(installDir,{recursive:true});await run('/usr/bin/ditto',[source,installed]);
+  const db=await openOrderDatabase({userDataPath:data});new OrderService(new OrderRepository(db)).createOrder({source:'manual',shopplus_order_no:'UPDATE-FICTIONAL',currency:'AED',order_status:'fictional',delivery_status:'unshipped',customer_full_name:'Fictional Update',customer_email:'update@example.invalid',order_total:'100.00',product_total:'100.00',discount_amount:'0',items:[{sku_code:'029',product_name_snapshot:'Fictional',quantity:1,unit_list_price:'100.00',unit_actual_price:'100.00',unit_cost_snapshot:'10.00',cost_source:'fictional'}]});db.close();
+  const inventoryFile=path.join(data,'state/local-inventory.json'),inventoryHash=await hashFile(inventoryFile);await writeFile(path.join(data,'preserve-marker.txt'),'keep-data-through-upgrade');
+  browser=await chromium.launch({headless:true});
+  // Round 1: the exact candidate starts twice, reconnects to the same persisted order/source data.
+  let url,page,info;
+  if(!rollbackOnly){
+  url=await launch();page=await capture(url,'round1-normal');info=await api(url,'app:update-status');assert.equal(info.currentVersion,'4.2.4');assert.equal((await api(url,'orders:summary')).total>=1,true);assertData();assert.equal(await hashFile(inventoryFile),inventoryHash);await page.close();await stop(info.pid);
+  url=await launch();page=await capture(url,'round1-reopened');info=await api(url,'app:update-status');assertData();assert.equal(await hashFile(inventoryFile),inventoryHash);await page.close();await stop(info.pid);rounds.push({round:1,result:'PASS',checks:['exact packaged app starts twice','same database and persisted order','source inventory preserved','manual update UI'],externalBusinessWrites:0});console.log('ROUND 1 PASS');
+  // Round 2: a test-only previous-version wrapper runs the real updater and installs the exact final app.
+  console.log("ROUND 2: preparing previous-version fixture");await baseline();console.log("ROUND 2: publishing candidate");await publishUpdate({appPath:source,channelRoot:channel,minVersion:'4.2.3',notes:'隔离升级测试'});console.log("ROUND 2: launching previous version");url=await launch();page=await capture(url,'round2-before');info=await api(url,'app:update-status');assert.equal(info.currentVersion,'4.2.3');
+  const frame=page.frameLocator('iframe');await frame.locator('[data-update-check]').click();await frame.locator('[data-update-install]:not([hidden])').waitFor();await frame.locator('[data-update-install]').click();
+  const nextURL=await poll(async()=>{const u=await readURL();if(u&&u!==url)return u;const text=await frame.locator('[data-update-status]').textContent().catch(()=>'');if(await frame.locator('[data-update-install]').isEnabled().catch(()=>false)){await page.screenshot({path:path.join(out,'round2-error.png')});throw Error('更新未提交：'+text);}return false;});await page.close();page=await capture(nextURL,'round2-updated');info=await api(nextURL,'app:update-status');pids.add(info.pid);await poll(async()=>JSON.parse(await readFile(path.join(state,'last-result.json'),'utf8').catch(()=>'null'))?.status==='installed');assert.equal(info.currentVersion,'4.2.4');assertData();assert.equal(await hashFile(inventoryFile),inventoryHash);assert.equal(await readFile(path.join(data,'preserve-marker.txt'),'utf8'),'keep-data-through-upgrade');assert.equal(await hashFile(path.join(installed,'Contents/Resources/app.asar')),await hashFile(path.join(source,'Contents/Resources/app.asar')));await page.close();await stop(info.pid);rounds.push({round:2,result:'PASS',checks:['manual UI check and confirm','helper saved exit and swap','exact final app starts','random health receipt','orders and source unchanged'],externalBusinessWrites:0});console.log('ROUND 2 PASS');
+  }
+  if(rollbackOnly)await publishUpdate({appPath:source,channelRoot:channel,minVersion:'4.2.3',notes:'隔离回滚复测'});
+  // Round 3: suppress the candidate's acknowledgement; watchdog must restore the prior executable.
+  console.log("ROUND 3: preparing rollback fixture");await baseline();await rm(path.join(state,'last-result.json'),{force:true});url=await launch(['--orders-test-update-no-health']);page=await capture(url,'round3-before');const c=await api(url,'app:update-check');await api(url,'app:update-install',{id:c.update.id});
+  const failedURL=await poll(async()=>{const u=await readURL();return u&&u!==url?u:false;});await page.close();page=await capture(failedURL,'round3-no-health');const failed=await api(failedURL,'app:update-status');pids.add(failed.pid);
+  await poll(async()=>JSON.parse(await readFile(path.join(state,'last-result.json'),'utf8').catch(()=>'null'))?.status==='rolled-back',50000);
+  const restoredURL=await poll(async()=>{const u=await readURL();return u&&u!==failedURL?u:false;});await page.close();page=await capture(restoredURL,'round3-restored');info=await api(restoredURL,'app:update-status');pids.add(info.pid);assert.equal(info.currentVersion,'4.2.3');assertData();assert.equal(await hashFile(inventoryFile),inventoryHash);assert.equal(await readFile(path.join(data,'preserve-marker.txt'),'utf8'),'keep-data-through-upgrade');await page.close();await stop(info.pid);rounds.push({round:3,result:'PASS',checks:['missing health acknowledgement detected','previous app actually restarted','data preserved after rollback'],externalBusinessWrites:0});console.log('ROUND 3 PASS');
+  await writeFile(path.join(out,rollbackOnly?'rollback-keychain-fix.json':'three-rounds.json'),JSON.stringify({result:'PASS',candidate:source,rounds,fixtureOnly:true,productionDataTouched:false},null,2));
+}finally{
+  for(const name of ['last-result.json','startup.log']){const content=await readFile(path.join(state,name),'utf8').catch(()=>'');if(content)await writeFile(path.join(out,'helper-'+name),content);}
+  await browser?.close();for(const pid of pids){try{process.kill(pid,'SIGTERM');}catch{}}await wait(1000);await writeFile(path.join(out,'three-rounds-startup.log'),logs.join(''));await f.cleanup();await rm(tmp,{recursive:true,force:true});
+}

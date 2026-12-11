@@ -42,6 +42,7 @@ import restoredCss from './restored-pages.css?raw';
 import hoverHintsCss from './hover-hints.css?raw';
 import {installHoverHints} from './hover-hints';
 import {version} from '../../package.json';
+import {installSoftwareUpdate} from './software-update';
 
 const UI_BUILD_MARKER='liaodan-assistant-next-ui';
 document.documentElement.dataset.build=UI_BUILD_MARKER;
@@ -225,6 +226,7 @@ function ConfirmedApp(){
       disposers.push(()=>{win.cancelAnimationFrame(chromeFrame);chromeObserver.disconnect();win.removeEventListener('resize',scheduleWorkbenchChrome);});
     }
     if(page==='fb-chat')disposers.push(installFacebookChat(doc,desktop));
+    disposers.push(installSoftwareUpdate(doc));
     disposers.push(installHoverHints(doc));
     createIcons({nodes:[doc]});
     cleanup.current=()=>disposers.reverse().forEach(dispose=>dispose());

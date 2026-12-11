@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import {writeFile} from 'node:fs/promises';
+import {chromium} from 'playwright-core';
+import {taskActionsFixture} from './fixtures/task-actions.mjs';
+import {LocalProducts} from '../src/inventory/local-products.mjs';
+import {UnifiedInventory} from '../src/inventory/unified-inventory.mjs';
+import {createInventoryPageView} from '../src/inventory/page-view.mjs';
+import {LocalWebServer} from '../src/local-web-server.mjs';
+
+test('实际browser 来源商品按钮与拖放添加图片，复用唯一同名本机记录',{timeout:60000},async()=>{
+  const f=await taskActionsFixture(),local=new LocalProducts({directory:path.join(f.dir,'orders/local-products'),sourceRows:async()=>(await f.store.read()).latestCollection.products,encodeImage:async bytes=>({bytes,width:1,height:1})});
+  const existing=await local.save({name:'YB222',costPriceAed:80,salePriceAed:300,stockQuantity:10}),first=path.join(f.dir,'first.png'),second=path.join(f.dir,'second.png');
+  await writeFile(first,Buffer.from('89504e470d0a1a0a0b','hex'));await writeFile(second,Buffer.from('89504e470d0a1a0c','hex'));
+  let server,browser;
+  try{
+    const unified=new UnifiedInventory({batch:f.service,catalog:f.catalog,localProducts:local,localMediaUrl:(id,file)=>`${server.origin}/local-product-media/${id}/${file}?token=${server.token}`}),view=createInventoryPageView({catalog:f.catalog,batch:f.service,store:f.store,pendingFile:f.orchestrator.pendingFile,sourceChanges:(...args)=>f.orchestrator.sourceChanges(...args),workflow:{view:async()=>({})},connection:{status:async()=>({})},unified});
+    server=new LocalWebServer({rendererDirectory:path.resolve('renderer'),sourceDirectory:path.resolve('src'),localProductMediaDirectory:local.mediaDirectory,dispatch:async(channel,payload)=>{try{let data;if(channel==='orders:shopplus-product-catalog')data=await view(payload);else if(channel==='app:status')data={google:{connected:false},source:{},target:{}};else if(channel==='local-products:request'){if(payload.action==='inventory-view')data=await unified.view();else if(payload.action==='inventory-detail')data=await unified.detail(payload.key);else if(payload.action==='inventory-add-media-files'){const target=await unified.mediaTarget(payload);data=await local.addMedia(target.id,payload.paths);}else if(payload.action==='inventory-select-media'){const target=await unified.mediaTarget(payload);data=await local.addMedia(target.id,[second]);}else throw Error('未提供 '+payload.action);}else throw Error('未提供 '+channel);return {ok:true,data};}catch(error){return {ok:false,error:{message:error.message}};}}});
+    const url=new URL(await server.start());url.searchParams.set('page','inventory');browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1280,height:820},serviceWorkers:'block'});await context.route('**/*',route=>new URL(route.request().url()).origin===url.origin?route.continue():route.abort());const page=await context.newPage();page.setDefaultTimeout(10000);await page.goto(url.href);const frame=page.frameLocator('iframe.confirmed-frame');await frame.locator('#ui011-inventory[data-inventory-phase=ready]').waitFor();await frame.locator('#ui011-search').fill('YB222');const rows=frame.locator('#ui011-rows tr'),sourceIndex=await rows.evaluateAll(items=>items.findIndex(item=>item.querySelector('.inventory-source-row')?.textContent?.trim()==='74'));assert.notEqual(sourceIndex,-1);await rows.nth(sourceIndex).getByRole('button',{name:'查看详情',exact:true}).click();await frame.locator('#ui032 .page-head h1').filter({hasText:'YB222'}).waitFor();assert.equal(await frame.locator('#u32-hero img').count(),0);
+    await page.evaluate(file=>{const original=window.localProducts;Object.defineProperty(window,'localProducts',{configurable:true,value:{request:original.request,addDroppedMedia:payload=>original.request({action:'inventory-add-media-files',...payload,paths:[file]})}});},first);
+    const gallery=frame.locator('#u32-hero').locator('..');await gallery.evaluate(element=>{const transfer=new DataTransfer();transfer.items.add(new File(['first'],'first.png',{type:'image/png'}));element.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:transfer}));});assert.equal(await gallery.evaluate(element=>element.classList.contains('is-media-drop')),true);
+    await gallery.evaluate(element=>{const transfer=new DataTransfer();transfer.items.add(new File(['first'],'first.png',{type:'image/png'}));element.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));});await frame.locator('.inventory-product-reference').filter({hasText:'图片和视频已保存'}).waitFor();assert.equal(await frame.locator('#u32-hero img').count(),1);assert.match(await frame.locator('.gallery-note').textContent(),/1张本机图片/);
+    await frame.getByRole('button',{name:'添加图片和视频',exact:true}).click();await frame.locator('.gallery-note').filter({hasText:'2张本机图片'}).waitFor();const saved=(await local.view()).products;assert.equal(saved.length,1);assert.equal(saved[0].id,existing.id);assert.equal(saved[0].source.status,'matched');assert.equal(saved[0].imageCount,2);
+  }finally{await browser?.close();server?.close();await f.cleanup();}
+});

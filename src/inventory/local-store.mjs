@@ -171,7 +171,7 @@ export class LocalInventoryStore{
     if(!accepted.length)return {changed:false,relations:[],pending};
     let mappingState=applyWizardAnswers(pending.mappingState,answers);
     const acceptedByKey=new Map(accepted.map(row=>[row.sourceKey,row]));
-    mappingState={...mappingState,rows:mappingState.rows.map(row=>acceptedByKey.has(row.sourceKey)?{...row,note:`${String(row.note||'').replace(/；?商品编号已确认$/u,'')}；网站名称双方唯一且完全相同，已自动确认对应`.replace(/^；/u,'')}:row)};
+    mappingState={...mappingState,rows:mappingState.rows.map(row=>{const relation=acceptedByKey.get(row.sourceKey);if(!relation)return row;const note=relation.method==='网站新建并回读'?'网站商品已新建并回读，已自动确认对应':'网站名称双方唯一且完全相同，已自动确认对应';return {...row,note:`${String(row.note||'').replace(/；?商品编号已确认$/u,'')}；${note}`.replace(/^；/u,'')};})};
     mappingState={...mappingState,review:mappingState.rows.filter(row=>['待编号','待确认'].includes(row.status))};
     const plan=buildSyncPlan({sourceSnapshot:pending.source,mappingState,inventoryValues:pending.workbook.inventory,mappingValuesBefore:pending.workbook.mapping,metadata:pending.workbook.metadata}),nextPending={...pending,mappingState,plan};
     let nextSaved=[...saved];

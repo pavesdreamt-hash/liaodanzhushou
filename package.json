@@ -1,7 +1,7 @@
 {
   "name": "liaodan-assistant-next",
   "productName": "聊单助手",
-  "version": "4.2.0",
+  "version": "4.2.5",
   "private": true,
   "type": "module",
   "main": "src/main.mjs",
@@ -10,6 +10,23 @@
   "license": "UNLICENSED",
   "engines": {
     "node": ">=22"
+  },
+  "dependencies": {
+    "exceljs": "4.4.0",
+    "googleapis": "176.0.0",
+    "jszip": "3.10.1",
+    "lucide-react": "^0.468.0",
+    "playwright-core": "1.62.1",
+    "qrcode": "1.5.4",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "whatsapp-web.js": "1.34.7",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "overrides": {
+    "exceljs": {
+      "uuid": "11.1.1"
+    }
   },
   "scripts": {
     "build:shared": "node scripts/whatsapp-compat.mjs && node scripts/build-shared.mjs",
@@ -30,24 +47,9 @@
     "dist:win": "npm run test && npm run check && node scripts/build-windows-icon.mjs && electron-builder --config scripts/electron-builder-win.cjs --win nsis --x64",
     "build:ui": "vite build",
     "typecheck": "tsc --noEmit",
-    "dev:ui": "vite --host 127.0.0.1"
-  },
-  "dependencies": {
-    "exceljs": "4.4.0",
-    "googleapis": "176.0.0",
-    "jszip": "3.10.1",
-    "lucide-react": "^0.468.0",
-    "playwright-core": "1.62.1",
-    "qrcode": "1.5.4",
-    "react": "^19.1.1",
-    "react-dom": "^19.1.1",
-    "whatsapp-web.js": "1.34.7",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
-  },
-  "overrides": {
-    "exceljs": {
-      "uuid": "11.1.1"
-    }
+    "dev:ui": "vite --host 127.0.0.1",
+    "publish:update": "node scripts/publish-update.mjs",
+    "test:update": "node --test test/software-update.test.mjs"
   },
   "devDependencies": {
     "@types/react": "^19.1.12",

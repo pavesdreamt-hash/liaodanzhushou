@@ -64,13 +64,13 @@ export class ShopPlusConnection {
       // productTest was introduced after the original encrypted settings document.
       // Keep old credentials readable and only add the independent capability marker.
       this.state={...initial(),...parsed,productTest:parsed.productTest||null};
-    }catch(error){if(error?.code?.startsWith('SHOPPLUS_'))throw error;throw shopPlusApiError('ShopPlus 配置无法解密或格式损坏；原有文件已保留','SHOPPLUS_SETTINGS_UNREADABLE');}
+    }catch(error){if(error?.code==='AI_SECURE_STORAGE_PENDING')throw shopPlusApiError(error.message,'SHOPPLUS_SECURE_STORAGE_PENDING');if(error?.code?.startsWith('SHOPPLUS_'))throw error;throw shopPlusApiError('ShopPlus 配置无法解密或格式损坏；原有文件已保留','SHOPPLUS_SETTINGS_UNREADABLE');}
   }
   async persist(next){
     if(!await this.crypto.isEncryptionAvailable())throw shopPlusApiError('系统安全存储暂不可用，未保存 ShopPlus 密钥','SHOPPLUS_SECURE_STORAGE_UNAVAILABLE');
     const temporary=`${this.file}.${Date.now()}.pending`;
     try{await mkdir(path.dirname(this.file),{recursive:true,mode:0o700});await writeFile(temporary,await this.crypto.encryptString(JSON.stringify(next)),{flag:'wx',mode:0o600});await rename(temporary,this.file);this.state=next;}
-    catch(error){await unlink(temporary).catch(()=>{});if(error?.code?.startsWith('SHOPPLUS_'))throw error;throw shopPlusApiError('ShopPlus 配置保存失败，原有密钥已保留','SHOPPLUS_SETTINGS_SAVE');}
+    catch(error){await unlink(temporary).catch(()=>{});if(error?.code==='AI_SECURE_STORAGE_PENDING')throw shopPlusApiError(error.message,'SHOPPLUS_SECURE_STORAGE_PENDING');if(error?.code?.startsWith('SHOPPLUS_'))throw error;throw shopPlusApiError('ShopPlus 配置保存失败，原有密钥已保留','SHOPPLUS_SETTINGS_SAVE');}
   }
   publicState(){const state=this.state||initial();return {configured:Boolean(state.appKey&&state.secret),test:state.test?{status:state.test.status,at:state.test.at,message:state.test.message}:null,productTest:state.productTest?{status:state.productTest.status,at:state.productTest.at,message:state.productTest.message}:null};}
   async status(){return this.serial(async()=>{await this.load();return this.publicState();});}

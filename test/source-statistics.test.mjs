@@ -31,6 +31,15 @@ test('一键同步读取网站目录后先刷新对应关系，再决定自动�
   assert.equal(result.outcome,'complete');assert.deepEqual(calls.slice(0,4),['catalog','relations','exact-relations','confirmed']);assert.equal(runSaved.results[0].publishStatus,1);assert.equal(runSaved.results[0].matchStatus,'matched');assert.deepEqual(proofSaved,[{remoteProductId:'1'}]);assert.ok(calls.includes('readback'));
 });
 
+test('一键同步先创建网站商品，再把新商品纳入库存10件和自动上架',async()=>{
+  const calls=[],created={remoteProductId:'new-1',productNumber:'SP-NEW',sourceName:'NEW',publishStatus:0,stockKnown:true,stockQuantity:5,variants:[{id:'new-v',stockQuantity:5}]};
+  const orchestrator={syncSourceLocal:async()=>({mapping:{}}),reconcileAutomaticWebsiteRelations:async()=>{},confirmedSourceProducts:async()=>[{businessId:'SP-NEW',sourceName:'NEW',stock:'有货'}],automationSourceProducts:async()=>[{sourceName:'NEW',stock:'有货'}],sourceChanges:async()=>({pending:[]}),localInventory:async()=>({latestCollection:{products:[{sourceName:'NEW',stock:'有货'}]}})};
+  const catalog={syncMappingCatalog:async()=>({mappingCatalog:[],mappingCatalogRun:{captured:0}}),batchRecords:async()=>[created],applyAutomationRun:async()=>{},reconcileSourceAndWebsite:async()=>{},applyReconciliation:async()=>({dailyPending:[]}),getView:async()=>({dailyPending:[]})};
+  const connection={updateVariantInventories:async()=>{calls.push('stock');return {id:'new-1',title:'NEW',publishStatus:0,productVariantDTOs:[{id:'new-v',productVariantInventoryDTO:{availableStockQuantity:10}}]};},updateProductPublishStatus:async()=>{calls.push('publish');return {id:'new-1',title:'NEW',publishStatus:1,productVariantDTOs:[{id:'new-v',productVariantInventoryDTO:{availableStockQuantity:10}}]};},markProductVerified:async()=>{},status:async()=>({})};
+  const result=await runDailyInventorySync({orchestrator,catalog,connection,createWebsiteProducts:async()=>{calls.push('create');return {status:'complete',summary:{eligible:1,created:1,recovered:0,relationsSaved:1,heldNoImage:0,heldReview:0,failed:0},results:[],failures:[],held:[]};}});
+  assert.equal(result.outcome,'complete');assert.deepEqual(calls,['create','stock','publish']);assert.equal(result.automation.summary.created,1);assert.equal(result.automation.results[0].stockQuantity,10);assert.equal(result.automation.results[0].publishStatus,1);
+});
+
 test('自动化同名候选保留人工忽略、待确认、停用和取消对应决定',async()=>{
   const products=assignSourceKeys(['忽略','待确认','已停用','全新','已取消'].map((sourceName,index)=>item(sourceName,index+2))),at='2026-11-28T02:00:00Z',rows=products.map((source,index)=>({sourceKey:source.sourceKey,sourceName:source.sourceName,businessId:'',status:['本机已忽略','待确认','来源已移除','待编号','待编号'][index],note:index===4?'已取消本机确认，等待选择其他网站商品':'新来源商品，等待业务编号'})),document={latestCollection:{capturedAt:at,quality:{passed:true},products},mappingRows:rows};
   const orchestrator=Object.create(Orchestrator.prototype);orchestrator.pending={source:{capturedAt:at},mappingState:{rows}};orchestrator.loadPending=async()=>orchestrator.pending;orchestrator.localStore={read:async()=>document};
