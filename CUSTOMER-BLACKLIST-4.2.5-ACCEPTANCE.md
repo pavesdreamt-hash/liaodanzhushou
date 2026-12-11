@@ -60,3 +60,5 @@ Git本批第5次提交/推送结果待下节实际收据；本轮不改网站拦
 ## 本任务最终有效交付
 
 最终目标归属修正后，74项相关检查和含额外ID/空格/真实包裹归属攻击场景的最终成品三轮全部通过（final-target-tests.log、packaged-final-target-three-rounds.log、packaged-three-rounds.json）。同一4.2.5候选安全退出后替换并重新打开，未通过伪造版本绕过更新校验。正式程序与最终候选摘要相同：2bf1936eb27eec6bfc1ae7f76aa8fe5c07d7ea84667fb2484c3f8c409e3d0fd2；严格签名通过，81订单/108明细/99包裹及4项商品/加密文件摘要仍保持，真实名单仍为0条。最终安装收据final-installation.json、final-installed-proof.json取代前述阶段安装摘要。
+
+最终候选已重新发布至本地签名更新通道，见 published-final.json；本次修正源码、回归和台账已提交为 9c4fd7dc5bb76f538d23f8d0d077276280a83b1b，成功推送 origin/main，并经 ls-remote 核对远端同值。前述 065d4e2 是首批阶段源码收据，不能替代本节最终修正。正式程序仍在运行，原资料未写入黑名单。
